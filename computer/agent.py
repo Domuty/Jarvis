@@ -53,7 +53,7 @@ except ImportError as e:
     input("Press Enter to close.")
     sys.exit(1)
 
-VERSION = "3.1"
+VERSION = "3.2"
 APP_NAME = "Remote Screen"
 
 # Your Supabase project. The publishable key is meant to be public.
@@ -602,6 +602,202 @@ def handle_game(ev):
         GAME.release_all()
 
 
+# ---------------------------------------------------------------- game controllers
+# The website reads your controller with the browser's Gamepad API; here each one becomes a
+# virtual Xbox 360 controller (ViGEmBus driver), so games see a real controller.
+
+# Standard Gamepad button index -> Xbox button flag (6 and 7 are the analog triggers)
+PAD_BUTTONS = [0x1000, 0x2000, 0x4000, 0x8000,   # A B X Y
+               0x0100, 0x0200, None, None,       # LB RB (LT RT are analog)
+               0x0020, 0x0010,                   # Back/View, Start/Menu
+               0x0040, 0x0080,                   # left stick click, right stick click
+               0x0001, 0x0002, 0x0004, 0x0008,   # D-pad up down left right
+               0x0400]                           # Guide/Xbox/PS button
+
+
+class Controllers:
+    def __init__(self):
+        self.pads = {}
+        self.vg = None
+        self.available, self.reason = self._probe()
+
+    def _probe(self):
+        if not IS_WIN:
+            return False, "controllers work when the home computer runs Windows"
+        try:
+            import vgamepad  # importing connects to the ViGEmBus driver
+            self.vg = vgamepad
+            return True, "ready"
+        except ImportError:
+            return False, "controller support isn't included in this copy (pip install vgamepad)"
+        except Exception:
+            return False, ("the PC needs the free ViGEmBus controller driver once: on the PC, right-click the "
+                           "Remote Screen tray icon → Install controller driver (or type c + Enter), then restart Remote Screen")
+
+    @staticmethod
+    def installer_path():
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("vgamepad")
+            base = os.path.dirname(spec.origin) if spec and spec.origin else None
+        except Exception:
+            base = None
+        if not base:
+            return None
+        arch = "x64" if sys.maxsize > 2 ** 32 else "x86"
+        path = os.path.join(base, "win", "vigem", "install", arch, f"ViGEmBusSetup_{arch}.msi")
+        return path if os.path.exists(path) else None
+
+    def install_driver(self):
+        if self.available:
+            log("The controller driver is already installed.")
+            return
+        path = self.installer_path()
+        if not (IS_WIN and path):
+            log("Couldn't find the controller driver installer. Download ViGEmBus from "
+                "https://github.com/nefarius/ViGEmBus/releases and install it.")
+            return
+        log("Opening the controller driver installer. Click through it on this PC, then restart Remote Screen.")
+        os.startfile(path)
+
+    def update(self, ev):
+        """Runs on the input thread. ev: {i, b (button bits), lt, rt (0-255), lx, ly, rx, ry (-32768..32767)}"""
+        if not self.available:
+            return
+        i = int(ev.get("i", 0))
+        if ev.get("gone"):
+            self.remove(i)
+            return
+        pad = self.pads.get(i)
+        if pad is None:
+            if len(self.pads) >= 4:
+                return
+            pad = self.vg.VX360Gamepad()
+            self.pads[i] = pad
+            log(f"Controller {i + 1} plugged in on this PC (as an Xbox controller).")
+        bits, flags = int(ev.get("b", 0)), 0
+        for n, flag in enumerate(PAD_BUTTONS):
+            if flag and bits & (1 << n):
+                flags |= flag
+        axis = lambda v: max(-32768, min(32767, int(v or 0)))
+        trig = lambda v: max(0, min(255, int(v or 0)))
+        pad.report.wButtons = flags
+        pad.left_trigger(trig(ev.get("lt")))
+        pad.right_trigger(trig(ev.get("rt")))
+        pad.left_joystick(axis(ev.get("lx")), axis(ev.get("ly")))
+        pad.right_joystick(axis(ev.get("rx")), axis(ev.get("ry")))
+        pad.update()
+
+    def remove(self, i):
+        pad = self.pads.pop(i, None)
+        if pad is not None:
+            try:
+                pad.reset()
+                pad.update()
+            except Exception:
+                pass
+            del pad  # unplugs the virtual controller
+            log(f"Controller {i + 1} unplugged.")
+
+    def remove_all(self):
+        for i in list(self.pads):
+            self.remove(i)
+
+
+CONTROLLERS = None  # created in main()
+
+
+# ---------------------------------------------------------------- graphics-card (hardware) video encoding
+# aiortc encodes H.264 with libx264 on the processor. With the switch on, the same video is
+# made by the graphics card instead (less delay, steadier 60 fps, less CPU), falling back to
+# the processor automatically if no supported graphics card is found.
+GPU = {"on": True, "active": None}
+HW_H264 = (
+    [("h264_nvenc", "NVIDIA graphics"), ("h264_amf", "AMD graphics"), ("h264_qsv", "Intel graphics"),
+     ("h264_mf", "Windows graphics (Media Foundation)")] if IS_WIN else
+    [("h264_videotoolbox", "Mac graphics")] if IS_MAC else
+    [("h264_nvenc", "NVIDIA graphics")]
+)
+HW_OPTIONS = {
+    "h264_nvenc": ({"preset": "p1", "tune": "ull", "zerolatency": "1", "rc": "cbr", "delay": "0",
+                    "forced-idr": "1"}, "yuv420p"),
+    "h264_amf": ({"usage": "ultralowlatency", "quality": "speed", "rc": "cbr"}, "yuv420p"),
+    "h264_qsv": ({"preset": "veryfast", "async_depth": "1", "look_ahead": "0"}, "nv12"),
+    "h264_mf": ({"rate_control": "cbr", "scenario": "display_remoting", "hw_encoding": "1"}, "nv12"),
+    "h264_videotoolbox": ({"realtime": "1", "allow_sw": "0"}, "nv12"),
+}
+_hw_broken = set()
+
+
+def make_h264(width, height, bitrate, use_gpu):
+    """Open an H.264 encoder. Returns (codec, input pixel format, label)."""
+    import av
+    rate = fractions.Fraction(60, 1)
+    if use_gpu:
+        for name, label in HW_H264:
+            if name in _hw_broken or name not in av.codecs_available:
+                continue
+            opts, pix = HW_OPTIONS[name]
+            try:
+                c = av.CodecContext.create(name, "w")
+                c.width, c.height, c.bit_rate, c.pix_fmt = width, height, bitrate, pix
+                c.framerate, c.time_base = rate, 1 / rate
+                c.gop_size, c.max_b_frames = 600, 0
+                c.options = dict(opts)
+                try:
+                    c.profile = "Baseline" if name != "h264_amf" else "Constrained Baseline"
+                except Exception:
+                    pass
+                c.open()
+                return c, pix, label
+            except Exception as e:
+                _hw_broken.add(name)  # don't retry a card that isn't there
+                log(f"{label}: not available ({str(e)[:80]})")
+    c = av.CodecContext.create("libx264", "w")
+    c.width, c.height, c.bit_rate, c.pix_fmt = width, height, bitrate, "yuv420p"
+    c.framerate, c.time_base = rate, 1 / rate
+    c.options = {"level": "31", "tune": "zerolatency"}
+    c.profile = "Baseline"
+    return c, "yuv420p", "processor"
+
+
+def _encode_frame_switchable(self, frame, force_keyframe):
+    """Replacement for aiortc's H264Encoder._encode_frame that honours the graphics-card switch."""
+    want = GPU["on"]
+    if self.codec and (
+        frame.width != self.codec.width or frame.height != self.codec.height
+        or abs(self.target_bitrate - self.codec.bit_rate) / max(1, self.codec.bit_rate) > 0.1
+        or getattr(self, "_rs_gpu", None) != want
+    ):
+        self.reset()
+    if self.codec is None:
+        self._rs_gpu = want
+        self.codec, self._rs_pix, label = make_h264(frame.width, frame.height, self.target_bitrate, want)
+        if GPU["active"] != label:
+            log(f"Video encoder: {label}")
+        GPU["active"] = label
+        force_keyframe = True
+    if frame.format.name != self._rs_pix:
+        frame = frame.reformat(format=self._rs_pix)
+    frame.pict_type = av_picture_type("I" if force_keyframe else "NONE")
+    data = b"".join(bytes(p) for p in self.codec.encode(frame))
+    if data:
+        yield from self._split_bitstream(data)
+
+
+def av_picture_type(name):
+    import av
+    pt = getattr(av.video.frame, "PictureType", None)
+    return getattr(pt, name) if pt is not None else name
+
+
+try:
+    from aiortc.codecs import h264 as _aiortc_h264
+    _aiortc_h264.H264Encoder._encode_frame = _encode_frame_switchable
+except Exception as _e:  # keep streaming with aiortc's own encoder if its internals ever change
+    print(f"(graphics-card switch unavailable: {_e})")
+
+
 def handle(ev, mon):
     """Apply one input event. x/y arrive as 0..1 fractions of the shown monitor."""
     t = ev.get("t")
@@ -962,7 +1158,9 @@ class Host:
     def info(self, session):
         return {"t": "info", "version": VERSION,
                 "monitors": [m["label"] for m in GRABBER.monitors], "monitor": session.monitor,
-                "sound": {"available": SOUND.available, "detail": SOUND.reason}}
+                "sound": {"available": SOUND.available, "detail": SOUND.reason},
+                "controller": {"available": CONTROLLERS.available, "detail": CONTROLLERS.reason},
+                "gpu": {"on": GPU["on"], "active": GPU["active"]}}
 
     def serve(self, dc, session):
         inputs = asyncio.Queue()
@@ -1004,14 +1202,26 @@ class Host:
             while True:
                 ev = await inputs.get()
                 try:
-                    if ev.get("t") in GAME_EVENTS:
+                    if ev.get("t") == "pad":
+                        await asyncio.to_thread(CONTROLLERS.update, ev)
+                    elif ev.get("t") in GAME_EVENTS:
                         await asyncio.to_thread(handle_game, ev)
                     else:
                         await asyncio.to_thread(handle, ev, session.geometry)
                 except Exception as e:
                     log(f"Input error: {e}")
 
-        tasks = [asyncio.ensure_future(sharp_sender()), asyncio.ensure_future(input_worker())]
+        async def gpu_status():
+            sent = None
+            while dc.readyState == "open":
+                now = (GPU["on"], GPU["active"])
+                if now != sent:
+                    sent = now
+                    dc.send(json.dumps({"t": "gpu", "on": GPU["on"], "active": GPU["active"]}))
+                await asyncio.sleep(1)
+
+        tasks = [asyncio.ensure_future(sharp_sender()), asyncio.ensure_future(input_worker()),
+                 asyncio.ensure_future(gpu_status())]
 
         def on_open():
             AWAKE.set(viewer_connected=True)
@@ -1052,6 +1262,9 @@ class Host:
                 if 0 <= i < len(GRABBER.monitors):
                     session.monitor = i
                     log(f"Showing {GRABBER.monitors[i]['label']}")
+            elif t == "gpu":
+                GPU["on"] = bool(ev.get("v"))
+                log("Graphics-card video " + ("on" if GPU["on"] else "off (using the processor)"))
             elif t == "game":
                 on = bool(ev.get("v"))
                 if on and session.quality != "game":
@@ -1074,6 +1287,8 @@ class Host:
             session.end()
             if GAME is not None:
                 asyncio.ensure_future(asyncio.to_thread(handle_game, {"t": "release"}))  # no stuck keys
+            if CONTROLLERS.pads:
+                asyncio.ensure_future(asyncio.to_thread(CONTROLLERS.remove_all))
             for t in tasks:
                 t.cancel()
 
@@ -1109,6 +1324,8 @@ def start_tray(loop, host, stop):
     icon = pystray.Icon("RemoteScreen", tray_image(COLORS["idle"]), f"{APP_NAME}: waiting", menu=pystray.Menu(
         pystray.MenuItem("Disconnect everyone", call(host.disconnect_everyone)),
         pystray.MenuItem("Allow connections", call(host.allow), enabled=lambda item: host.paused),
+        pystray.MenuItem("Install controller driver", lambda icon, item: CONTROLLERS.install_driver(),
+                         visible=lambda item: not CONTROLLERS.available),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit Remote Screen", quit_),
     ))
@@ -1149,21 +1366,24 @@ def start_console(loop, host, stop):
                 asyncio.run_coroutine_threadsafe(host.disconnect_everyone(), loop)
             elif cmd in ("a", "allow"):
                 asyncio.run_coroutine_threadsafe(host.allow(), loop)
+            elif cmd in ("c", "controller"):
+                CONTROLLERS.install_driver()
             elif cmd in ("q", "quit", "exit"):
                 loop.call_soon_threadsafe(stop.set)
                 return
             elif cmd:
-                print("Commands:  d = disconnect everyone   a = allow connections again   q = quit")
+                print("Commands:  d = disconnect everyone   a = allow again   c = install controller driver   q = quit")
 
     threading.Thread(target=run, daemon=True, name="console").start()
 
 
 # ---------------------------------------------------------------- main
 async def main():
-    global SOUND
+    global SOUND, CONTROLLERS
     print(f"{APP_NAME} {VERSION}")
     cfg = load_config()
     SOUND = Sound(cfg.get("audio_device"))
+    CONTROLLERS = Controllers()
     await asyncio.get_running_loop().run_in_executor(CAPTURE, GRABBER.refresh)
     async with aiohttp.ClientSession() as http:
         auth = Auth(http, cfg)
@@ -1178,6 +1398,7 @@ async def main():
         log(f"Signed in as {cfg['email']}.")
         log(f"Screens: {', '.join(m['label'] for m in GRABBER.monitors)}")
         log("Sound: " + (f"ready ({SOUND.reason})" if SOUND.available else f"off — {SOUND.reason}"))
+        log("Controllers: " + ("ready" if CONTROLLERS.available else f"off — {CONTROLLERS.reason}"))
 
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
@@ -1221,6 +1442,21 @@ def self_test():
     enc = get_encoder(RTCRtpCodecParameters(mimeType="audio/opus", clockRate=48000, channels=2))
     assert enc.encode(audio)[0], "opus"
     jpeg_from(arr, 960, 60)
+    import av
+    hw = [n for n, _ in HW_H264 if n in av.codecs_available]
+    print("Graphics-card encoders built in: " + (", ".join(hw) or "none"), flush=True)
+    codec, pix, label = make_h264(1280, 720, 4_000_000, True)
+    print(f"Encoder chosen with the switch on (this machine): {label}", flush=True)
+    if IS_WIN:
+        try:
+            import vgamepad  # noqa: F401
+            print("Controller support: bundled, driver present", flush=True)
+        except ImportError as e:
+            raise AssertionError(f"controller support missing from the app: {e}")
+        except Exception as e:
+            print(f"Controller support: bundled (driver not installed on this machine: {e})", flush=True)
+        assert Controllers.installer_path(), "controller driver installer missing from the app"
+        print("Controller driver installer: bundled", flush=True)
     print(f"{APP_NAME} {VERSION} self-test OK (H.264, VP8, Opus, JPEG)", flush=True)
 
 

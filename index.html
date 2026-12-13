@@ -85,6 +85,7 @@
     <option value="medium" selected>Med</option>
     <option value="high">High</option>
   </select>
+  <button id="bGpu" title="Graphics-card video: less delay and steadier 60 fps (falls back to the processor if the PC has no supported graphics card)">⚡ GPU</button>
   <button id="bGame" title="Game mode: captures your mouse and keys for games (hold Esc to exit)">🎮 Game</button>
   <label id="sensWrap" title="Mouse sensitivity in Game mode">🖱
     <input id="sens" type="range" min="0.2" max="3" step="0.05" value="1" aria-label="Mouse sensitivity">
@@ -333,6 +334,8 @@
       send({t: 'quality', v: $('quality').value});
       send({t: 'mode', v: mode});
       if (soundOn) send({t: 'sound', v: true});
+      send({t: 'gpu', v: gpuOn});
+      padLast = {};
     };
     dc.onclose = () => dropped(myGen, 'The connection to your computer closed.');
     dc.onmessage = async (e) => {
@@ -340,6 +343,7 @@
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
         if (m.t === 'frame') frame = {n: m.n, seq: m.seq || 0, parts: []};
         else if (m.t === 'info') onInfo(m);
+        else if (m.t === 'gpu') onGpu(m);
         else if (m.t === 'kicked') { hostPaused = true; showPaused(); }
         return;
       }
@@ -642,6 +646,79 @@
   window.addEventListener('blur', () => { if (game) releaseKeys(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) exitGame(); });
 
+  // ================================================================ graphics-card video switch
+  let gpuOn = true, gpuActive = null;
+  try { gpuOn = localStorage.getItem('rs_gpu') !== 'off'; } catch (e) {}
+  function paintGpu() {
+    $('bGpu').classList.toggle('on', gpuOn);
+    $('bGpu').title = !gpuOn ? 'Graphics-card video is off (the processor makes the video). Tap to turn on.'
+      : gpuActive && gpuActive !== 'processor' ? 'Graphics-card video is on: ' + gpuActive + '. Tap to turn off.'
+      : gpuActive === 'processor' ? 'Graphics-card video is on, but no supported graphics card was found, so the processor is used.'
+      : 'Graphics-card video is on. Tap to turn off.';
+  }
+  function onGpu(m) {
+    if (typeof m.active !== 'undefined') gpuActive = m.active;
+    paintGpu();
+  }
+  function flash(text) {
+    setStatus(text);
+    setTimeout(() => { if (isLive()) setStatus('Connected', true); }, 4000);
+  }
+  $('bGpu').addEventListener('click', () => {
+    gpuOn = !gpuOn;
+    try { localStorage.setItem('rs_gpu', gpuOn ? 'on' : 'off'); } catch (e) {}
+    send({t: 'gpu', v: gpuOn});
+    gpuActive = null;
+    paintGpu();
+    flash(gpuOn ? 'Graphics-card video on' : 'Graphics-card video off (processor)');
+    // report what the PC actually picked once it has switched
+    if (gpuOn) setTimeout(() => {
+      if (gpuOn && gpuActive) flash(gpuActive === 'processor' ? 'No supported graphics card found: using the processor' : 'Video by ' + gpuActive);
+    }, 2500);
+  });
+  paintGpu();
+
+  // ================================================================ game controllers
+  // Reads any controller connected to this device (Xbox, PlayStation, Switch Pro, …) and sends it to the
+  // PC, where it appears as an Xbox controller. Press a button once after connecting it so the browser sees it.
+  let padInfo = {available: true, detail: ''}, padLast = {}, padNoticeShown = false, padsActive = 0;
+  const AXIS = 32767;
+  function padState(gp) {
+    let bits = 0;
+    gp.buttons.forEach((b, n) => { if (n !== 6 && n !== 7 && n < 17 && (b.pressed || b.value > 0.5)) bits |= (1 << n); });
+    const btn = (n) => (gp.buttons[n] ? gp.buttons[n].value : 0);
+    const ax = (n, flip) => Math.round((gp.axes[n] || 0) * (flip ? -AXIS : AXIS));
+    return {t: 'pad', i: gp.index, b: bits,
+            lt: Math.round(btn(6) * 255), rt: Math.round(btn(7) * 255),
+            lx: ax(0), ly: ax(1, true), rx: ax(2), ry: ax(3, true)};   // browser up is -1, Xbox up is +
+  }
+  function pollPads() {
+    requestAnimationFrame(pollPads);
+    if (!isLive() || !navigator.getGamepads) return;
+    let active = 0;
+    for (const gp of navigator.getGamepads()) {
+      if (!gp || !gp.connected) continue;
+      active++;
+      const st = padState(gp), key = JSON.stringify(st);
+      if (padLast[gp.index] === key) continue;
+      padLast[gp.index] = key;
+      if (!padInfo.available) {
+        if (!padNoticeShown) { padNoticeShown = true; flash('Controller can\'t reach the PC yet: ' + padInfo.detail); }
+        continue;
+      }
+      send(st);
+    }
+    if (active !== padsActive) {
+      padsActive = active;
+      if (active && padInfo.available) flash('🎮 Controller connected' + (active > 1 ? ' ×' + active : ''));
+    }
+  }
+  requestAnimationFrame(pollPads);
+  window.addEventListener('gamepaddisconnected', (e) => {
+    delete padLast[e.gamepad.index];
+    send({t: 'pad', i: e.gamepad.index, gone: true});
+  });
+
   // ================================================================ hide / show the bar
   function setBarHidden(hidden) {
     document.body.classList.toggle('barHidden', hidden);
@@ -684,6 +761,8 @@
   $('monitor').addEventListener('change', (e) => send({t: 'monitor', v: Number(e.target.value)}));
   function onInfo(m) {
     soundInfo = m.sound || soundInfo;
+    padInfo = m.controller || padInfo;
+    if (m.gpu) onGpu(m.gpu);
     $('bSound').style.opacity = soundInfo.available ? '' : '0.45';
     $('bSound').title = soundInfo.available ? 'Sound' : 'Sound unavailable: ' + soundInfo.detail;
     const sel = $('monitor');

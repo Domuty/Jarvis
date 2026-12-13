@@ -70,6 +70,16 @@ or `pip install -r requirements.txt` followed by `python agent.py`.
   Screen as administrator too, or Windows blocks the input. Expect some delay over the internet,
   so it's fine for casual play but not ideal for competitive matches. Remote-play tools like this
   are generally fine with Fortnite's anti-cheat, but that's Epic's call, not something I can guarantee.
+- **Game controllers:** connect an Xbox, PlayStation or Switch Pro controller to the device you're
+  using (USB or Bluetooth; press a button once so the browser sees it). The PC sees it as an Xbox
+  controller, so games like Fortnite work with it, and up to 4 controllers are supported. It works in any mode.
+  The PC needs the free **ViGEmBus** driver once: on the PC, right-click the tray icon → **Install
+  controller driver** (or type `c` + Enter in the app window), click through the installer, then restart
+  Remote Screen. Windows only.
+- **⚡ GPU (graphics-card video):** on by default. The graphics card makes the video instead of the
+  processor (NVIDIA, AMD or Intel), for less delay and a steadier 60 fps. If the PC has no supported
+  graphics card it uses the processor automatically. Hover over or long-press ⚡ GPU to see which one is in use.
+  Turn it off if the picture ever looks wrong.
 - **Disconnect everyone:**
   - **Windows:** right-click the Remote Screen icon near the clock → **Disconnect everyone**.
     The icon turns red and new connections are blocked until you choose **Allow connections**.
@@ -90,6 +100,7 @@ or `pip install -r requirements.txt` followed by `python agent.py`.
 | Screen menu | Which monitor to show |
 | Smooth / Sharp | Picture mode |
 | Low / Med / High | Picture quality. Use Low on slow cell data |
+| ⚡ GPU | Graphics-card video on/off |
 | 🎮 Game | Game mode (mouse and keyboard only; hold Esc to exit) |
 | 🖱 slider | Mouse sensitivity in Game mode, 0.2× to 3× (double-click the number to reset to 1×) |
 | ▾ | Hide the bar so the screen fills the window. Tap ▴ in the bottom-right corner to bring it back |

@@ -43,17 +43,27 @@ jobs:
         continue-on-error: true
         run: pip install dxcam
 
+      # vgamepad's installer would try to install the ViGEmBus driver on the build machine, so
+      # take its files directly instead. The app carries the driver installer for the user's PC.
+      - name: Add controller support (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          pip download vgamepad==0.2.0 --no-deps --no-binary :all: -d vg
+          tar xzf vg/vgamepad-0.2.0.tar.gz -C vg
+          cp -r vg/vgamepad-0.2.0/vgamepad computer/vgamepad
+
       - name: Build
         run: |
           EXTRA=""
           if [ "$RUNNER_OS" = "Windows" ]; then
-            EXTRA="--collect-submodules pystray"
+            EXTRA="--collect-submodules pystray --hidden-import vgamepad --hidden-import vgamepad.win.virtual_gamepad"
+            EXTRA="$EXTRA --add-data computer/vgamepad/win/vigem:vgamepad/win/vigem"
             python -c "import dxcam" 2>/dev/null && EXTRA="$EXTRA --collect-all dxcam --collect-submodules comtypes"
           fi
           pyinstaller --onefile --console --name RemoteScreen --noconfirm \
             --collect-submodules aiortc --collect-submodules aioice --collect-all av \
             --collect-submodules pyautogui --collect-data soundcard $EXTRA \
-            computer/agent.py
+            --paths computer computer/agent.py
 
       - name: Self-test the built app
         run: |

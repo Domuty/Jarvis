@@ -12,6 +12,11 @@ on:
 permissions:
   contents: write
 
+# a newer push cancels an older build that is still running
+concurrency:
+  group: build-apps
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
@@ -23,6 +28,7 @@ jobs:
           - os: macos-latest
             asset: RemoteScreen-Mac.zip
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -47,6 +53,9 @@ jobs:
       # take its files directly instead. The app carries the driver installer for the user's PC.
       - name: Add controller support (Windows)
         if: runner.os == 'Windows'
+        timeout-minutes: 5
+        env:
+          VGAMEPAD_SKIP_VIGEMBUS_INSTALL: "true"   # don't launch the driver installer on the build machine
         run: |
           pip download vgamepad==0.2.0 --no-deps --no-binary :all: -d vg
           tar xzf vg/vgamepad-0.2.0.tar.gz -C vg

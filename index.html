@@ -32,6 +32,14 @@
   #sensWrap[hidden] { display:none; }
   #sensWrap input { width:110px; accent-color:var(--accent); }
   #sensVal { min-width:38px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  /* hidden bar: the screen takes the whole window; a small tab brings the bar back */
+  body.barHidden #bar { display:none; }
+  body.barHidden #screen, body.barHidden #msg { inset:0; height:100%; }
+  #showBar { position:fixed; right:calc(10px + env(safe-area-inset-right)); bottom:calc(10px + env(safe-area-inset-bottom));
+    z-index:5; display:none; width:40px; height:28px; border-radius:8px; border:1px solid var(--line);
+    background:rgba(26,28,34,0.55); color:var(--text); font-size:14px; opacity:0.55; backdrop-filter:blur(4px); }
+  #showBar:hover, #showBar:active { opacity:1; }
+  body.barHidden #showBar { display:block; }
   #status { flex:1; min-width:80px; text-align:right; color:var(--dim); font-size:12px; white-space:nowrap; padding-left:6px; }
   #status.ok { color:#4cd38a; }
   #vid { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0; pointer-events:none; }
@@ -53,6 +61,7 @@
 <audio id="aud" autoplay playsinline></audio>
 <div id="msg"></div>
 <div id="bar">
+  <button id="bHide" title="Hide this bar (bring it back with the tab in the corner)">▾</button>
   <button id="bKbd" title="Keyboard">⌨︎</button>
   <button data-key="Escape">Esc</button>
   <button data-key="Tab">Tab</button>
@@ -87,6 +96,7 @@
   <button id="bOut" title="Sign out">Sign out</button>
   <span id="status">Offline</span>
 </div>
+<button id="showBar" title="Show the bar">▴</button>
 <input id="kbd" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 <div id="login">
   <form id="loginForm">
@@ -631,6 +641,16 @@
   });
   window.addEventListener('blur', () => { if (game) releaseKeys(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) exitGame(); });
+
+  // ================================================================ hide / show the bar
+  function setBarHidden(hidden) {
+    document.body.classList.toggle('barHidden', hidden);
+    try { localStorage.setItem('rs_bar', hidden ? 'hidden' : 'shown'); } catch (e) {}
+    resize();
+  }
+  $('bHide').addEventListener('click', () => setBarHidden(true));
+  $('showBar').addEventListener('click', () => setBarHidden(false));
+  try { if (localStorage.getItem('rs_bar') === 'hidden') document.body.classList.add('barHidden'); } catch (e) {}
 
   // ================================================================ toolbar
   document.querySelectorAll('[data-key]').forEach((b) => b.addEventListener('click', () => sendKey(b.dataset.key)));

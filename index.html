@@ -2,1172 +2,452 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jarvis</title>
-<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0e0f12">
+<title>Remote Screen</title>
 <style>
-  :root {
-    --bg: #0d1117; --panel: #151b23; --panel2: #1c2430; --line: #2a3442;
-    --text: #e6edf3; --dim: #8b98a8; --accent: #4cc2ff; --ok: #3fb950;
-    --warn: #e3b341; --bad: #f85149; --me: #1f6feb;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-    font: 15px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
-  button, input, select { font: inherit; color: inherit; }
-  .app { display: grid; grid-template-rows: auto 1fr auto; height: 100%; }
-
-  /* top bar */
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
-    padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 18px;
-    letter-spacing: .5px; margin-right: 6px; }
-  .orb { width: 14px; height: 14px; border-radius: 50%; background: var(--dim);
-    box-shadow: 0 0 0 0 transparent; transition: background .2s; }
-  .orb.listening { background: var(--ok); animation: pulse 1.6s infinite; }
-  .orb.thinking { background: var(--warn); animation: pulse .8s infinite; }
-  .orb.speaking { background: var(--accent); animation: pulse 1s infinite; }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 currentColor; opacity: 1 }
-    70% { box-shadow: 0 0 0 8px transparent; opacity: .75 } 100% { opacity: 1 } }
-  .state { color: var(--dim); font-size: 13px; min-width: 90px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .chip { border: 1px solid var(--line); background: var(--panel2); border-radius: 999px;
-    padding: 4px 11px; cursor: pointer; font-size: 13px; color: var(--dim); }
-  .chip.on { color: var(--text); border-color: var(--accent); background: #12324a; }
-  .chip:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .speed { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
-  .speed input { width: 110px; accent-color: var(--accent); }
-  .speed b { color: var(--text); min-width: 34px; display: inline-block; }
-  .spacer { flex: 1; }
-  .iconbtn { background: none; border: 1px solid var(--line); border-radius: 8px;
-    padding: 4px 10px; cursor: pointer; color: var(--dim); font-size: 13px; }
-
-  /* main */
-  main { display: grid; grid-template-columns: minmax(240px, 34%) 1fr; min-height: 0; }
-  .side { border-right: 1px solid var(--line); padding: 14px; display: flex;
-    flex-direction: column; gap: 12px; min-height: 0; overflow: auto; }
-  .cam { position: relative; background: #000; border-radius: 10px; overflow: hidden;
-    aspect-ratio: 4 / 3; display: grid; place-items: center; }
-  .cam video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
-  .cam .off { position: absolute; color: var(--dim); font-size: 14px; text-align: center; padding: 10px; }
-  .heard { min-height: 22px; color: var(--dim); font-style: italic; font-size: 14px; }
-  .queue { font-size: 13px; color: var(--warn); }
-  .help { font-size: 13px; color: var(--dim); border-top: 1px solid var(--line); padding-top: 10px; }
-  .help b { color: var(--text); font-weight: 600; }
-  .help p { margin: 4px 0; }
-
-  .log { overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-  .msg { max-width: 78%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; word-wrap: break-word; }
-  .msg.me { align-self: flex-end; background: var(--me); }
-  .msg.me .how { font-size: 11px; opacity: .7; display: block; text-align: right; }
-  .msg.bot { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); }
-  .msg.bot .who { color: var(--accent); font-weight: 600; font-size: 12px; display: block; }
-  .note { align-self: center; color: var(--dim); font-size: 13px; text-align: center; max-width: 90%; }
-  .note.err { color: var(--bad); }
-  .tool { color: var(--warn); font-size: 12px; display: block; margin: 2px 0; }
-  .timing { color: var(--dim); font-size: 11px; display: block; margin-top: 4px; }
-
-  /* input */
-  footer { display: flex; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
-  footer input { flex: 1; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px;
-    padding: 10px 12px; outline: none; }
-  footer input:focus { border-color: var(--accent); }
-  footer button { background: var(--accent); color: #001523; border: 0; border-radius: 10px;
-    padding: 0 18px; font-weight: 600; cursor: pointer; }
-
-  /* overlays */
-  .overlay { position: fixed; inset: 0; background: rgba(5, 8, 12, .86); display: grid; place-items: center; z-index: 10; }
-  .overlay[hidden] { display: none; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px;
-    width: min(520px, 92vw); max-height: 90vh; overflow: auto; }
-  .card h2 { margin: 0 0 6px; font-size: 22px; }
-  .card p { color: var(--dim); margin: 6px 0 14px; }
-  .card label { display: block; font-size: 13px; color: var(--dim); margin: 12px 0 4px; }
-  .card input, .card select { width: 100%; background: var(--panel2); border: 1px solid var(--line);
-    border-radius: 8px; padding: 8px 10px; }
-  .card .row { display: flex; gap: 10px; align-items: center; margin-top: 12px; color: var(--text); font-size: 14px; }
-  .card .row input { width: auto; }
-  .big { margin-top: 18px; width: 100%; background: var(--accent); color: #001523; border: 0;
-    border-radius: 10px; padding: 12px; font-weight: 700; font-size: 16px; cursor: pointer; }
-  .small { font-size: 12px; color: var(--dim); margin-top: 10px; }
-
-  @media (max-width: 760px) {
-    main { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-    .side { border-right: 0; border-bottom: 1px solid var(--line); max-height: 42vh; }
-    .help { display: none; }
-  }
+  :root { --bg:#0e0f12; --panel:#1a1c22; --line:#2a2d35; --text:#e8e9ec; --dim:#8b8f99; --accent:#5b8cff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  #screen { position:fixed; inset:0 0 52px 0; width:100%; height:calc(100% - 52px);
+    touch-action:none; cursor:default; display:block; }
+  #msg { position:fixed; inset:0 0 52px 0; display:flex; align-items:center; justify-content:center;
+    text-align:center; padding:24px; color:var(--dim); pointer-events:none; }
+  #msg div { max-width:340px; }
+  #msg b { display:block; color:var(--text); font-size:17px; font-weight:600; margin-bottom:6px; }
+  .spin { width:28px; height:28px; margin:0 auto 14px; border:3px solid var(--line); border-top-color:var(--accent);
+    border-radius:50%; animation:spin 0.9s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  #bar { position:fixed; left:0; right:0; bottom:0; height:52px; padding:0 8px env(safe-area-inset-bottom);
+    background:var(--panel); border-top:1px solid var(--line); display:flex; align-items:center; gap:6px; overflow-x:auto; }
+  #bar button, #bar select { flex:none; height:36px; min-width:40px; padding:0 10px; border-radius:8px;
+    border:1px solid var(--line); background:#22252d; color:var(--text); font:inherit; font-size:14px; }
+  #bar button:active { background:var(--accent); }
+  #bar button.on { background:var(--accent); border-color:var(--accent); }
+  #status { flex:1; min-width:80px; text-align:right; color:var(--dim); font-size:12px; white-space:nowrap; padding-left:6px; }
+  #status.ok { color:#4cd38a; }
+  #kbd { position:fixed; left:-1000px; top:0; opacity:0; width:10px; height:10px; }
+  #login { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:var(--bg); z-index:10; }
+  #login form { width:min(320px,88vw); display:flex; flex-direction:column; gap:12px; }
+  #login h1 { margin:0 0 4px; font-size:22px; font-weight:600; }
+  #login p { margin:0 0 8px; color:var(--dim); font-size:14px; }
+  #login input, #login button { height:46px; border-radius:10px; border:1px solid var(--line);
+    background:var(--panel); color:var(--text); font:inherit; font-size:16px; padding:0 14px; }
+  #login button { background:var(--accent); border-color:var(--accent); font-weight:600; }
+  #login button:disabled { opacity:0.6; }
+  #err { color:#ff6b6b; font-size:14px; min-height:20px; }
 </style>
 </head>
 <body>
-<div class="app">
-  <header>
-    <div class="brand"><div class="orb" id="orb"></div>Jarvis</div>
-    <div class="state" id="state">idle</div>
-    <div class="chips" id="chips"></div>
-    <div class="speed">Speed <input type="range" id="speed" min="0.5" max="5" step="0.25"> <b id="speedVal"></b></div>
-    <div class="spacer"></div>
-    <button class="iconbtn" id="settingsBtn">Settings</button>
-  </header>
-
-  <main>
-    <section class="side">
-      <div class="cam">
-        <video id="video" autoplay muted playsinline></video>
-        <div class="off" id="camOff">Camera is off</div>
-      </div>
-      <div class="heard" id="heard"></div>
-      <div class="queue" id="queue"></div>
-      <div class="help">
-        <p><b>Just talk.</b> Pause for about a second and it sends.</p>
-        <p><b>Say or type:</b> voice on/off · speak on/off · video on/off · think on/off ·
-          speed 2 · talk faster / slower · model 9b / 4b · headphones on/off ·
-          screen awake on/off · stop</p>
-        <p><b>Ask for:</b> the time · a timer · the weather · maths · "open YouTube" ·
-          "search for…" · "take a photo"</p>
-      </div>
-    </section>
-    <section class="log" id="log" aria-live="polite"></section>
-  </main>
-
-  <footer>
-    <input id="text" placeholder="Type a message or command, then Enter" autocomplete="off">
-    <button id="send">Send</button>
-  </footer>
+<canvas id="screen"></canvas>
+<div id="msg"></div>
+<div id="bar">
+  <button id="bKbd" title="Keyboard">⌨︎</button>
+  <button data-key="Escape">Esc</button>
+  <button data-key="Tab">Tab</button>
+  <button data-key="Enter">⏎</button>
+  <button data-key="Backspace">⌫</button>
+  <button data-mod="ctrl">Ctrl</button>
+  <button data-mod="alt">Alt</button>
+  <button data-mod="meta">Win/⌘</button>
+  <button data-key="ArrowLeft">←</button>
+  <button data-key="ArrowUp">↑</button>
+  <button data-key="ArrowDown">↓</button>
+  <button data-key="ArrowRight">→</button>
+  <select id="quality" title="Quality">
+    <option value="low">Low</option>
+    <option value="medium" selected>Med</option>
+    <option value="high">High</option>
+  </select>
+  <button id="bFull" title="Full screen">⛶</button>
+  <button id="bReconnect" title="Reconnect">↻</button>
+  <button id="bOut" title="Sign out">Sign out</button>
+  <span id="status">Offline</span>
+</div>
+<input id="kbd" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+<div id="login">
+  <form id="loginForm">
+    <h1>Remote Screen</h1>
+    <p>Sign in to see and control your computer.</p>
+    <input id="email" type="email" placeholder="Email" autocomplete="username" required>
+    <input id="pw" type="password" placeholder="Password" autocomplete="current-password" required>
+    <button id="bLogin" type="submit">Sign in</button>
+    <div id="err"></div>
+  </form>
 </div>
 
-<!-- start screen: browsers only allow the mic, camera and voice after a click -->
-<div class="overlay" id="startOverlay">
-  <div class="card">
-    <h2>Jarvis</h2>
-    <p>Your webcam chatbot, running on Ollama on this computer.
-       Starts with listening on, his voice on, and speed 2.</p>
-    <button class="big" id="startBtn">Start Jarvis</button>
-    <div class="small" id="startNote"></div>
-  </div>
-</div>
-
-<div class="overlay" id="settingsOverlay" hidden>
-  <div class="card">
-    <h2>Settings</h2>
-    <label for="model">Model</label>
-    <select id="model">
-      <option value="qwen3.5:4b">qwen3.5:4b (faster)</option>
-      <option value="qwen3.5:9b">qwen3.5:9b (smarter)</option>
-    </select>
-    <label for="voiceSel">Jarvis's voice</label>
-    <select id="voiceSel"></select>
-    <label for="city">Home city (for "what's the weather?")</label>
-    <input id="city" placeholder="e.g. Seattle">
-    <label for="host">Ollama address</label>
-    <input id="host">
-    <div id="setupBox" hidden>
-      <label>One-time setup so Ollama accepts this website (Windows)</label>
-      <p style="margin:4px 0 6px">1. Run this in PowerShell:</p>
-      <div style="display:flex;gap:6px"><input id="setupCmd" readonly><button class="iconbtn" id="copyCmd" type="button">Copy</button></div>
-      <p style="margin:8px 0 0">2. Quit Ollama from the system tray (bottom-right, near the clock) and open it again.<br>
-         3. Reload this page. If Chrome asks to let it access apps on this device, click <b>Allow</b>.</p>
-    </div>
-    <div class="row"><input type="checkbox" id="headphones"> <label for="headphones" style="margin:0;color:var(--text)">
-      I'm wearing headphones (keep listening while Jarvis talks, so you can talk over him)</label></div>
-    <button class="big" id="settingsDone">Done</button>
-    <div class="small">Home city, voice and address are remembered in this browser.</div>
-  </div>
-</div>
-
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script>
-"use strict";
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('screen'), ctx = canvas.getContext('2d');
+  const statusEl = $('status'), msgEl = $('msg'), kbd = $('kbd');
+  const cfg = window.RS_CONFIG || {};
+  const mods = new Set();
+  let rect = {x: 0, y: 0, w: 1, h: 1}, lastBitmap = null;
 
-/* ------------------------------------------------------------------ setup */
-
-const NAME = "Jarvis";
-const MODELS = { "4b": "qwen3.5:4b", "9b": "qwen3.5:9b" };
-const PAUSE_MS = 1000;        // silence that ends what you're saying
-const IMAGE_SIDE = 448;       // camera frame size sent to the model
-const HISTORY_TURNS = 10;
-const KEEP_ALIVE = "30m";
-const MIN_SPEED = 0.5, MAX_SPEED = 5;
-
-const store = {
-  get(k, d) { try { const v = localStorage.getItem("jarvis." + k); return v === null ? d : v; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem("jarvis." + k, v); } catch {} },
-};
-
-// Defaults asked for: listening on, voice on, speed 2.
-const S = {
-  voice: true,        // hands-free listening
-  speak: true,        // Jarvis talks out loud
-  video: true,
-  think: false,
-  tools: true,
-  headphones: false,
-  awake: true,        // keep the screen from going dark
-  speed: 2,
-  model: MODELS["4b"],
-  city: store.get("city", ""),
-  host: store.get("host", "http://localhost:11434").replace(/\/+$/, ""),
-  voiceName: store.get("voiceName", ""),
-};
-
-const $ = (id) => document.getElementById(id);
-const logEl = $("log");
-let history = [];
-let busy = false;
-const questions = [];         // queued {text, image, spoken}
-
-/* ------------------------------------------------------------------ prompt */
-
-const BASE_PROMPT =
-  `Your name is ${NAME}. You are a sharp, knowledgeable personal assistant ` +
-  "with a calm, confident, courteous manner, running on the user's own computer. " +
-  "You are connected to a microphone, a webcam and a speaker; what each one is " +
-  "doing right now is described below. " +
-  "Give accurate, well-reasoned answers. Work through hard questions step by " +
-  "step in your head before answering, be precise with facts and numbers, and " +
-  "if you are not sure or cannot see something clearly, say so instead of " +
-  "guessing. Keep replies short and conversational unless asked for detail. " +
-  "Use plain sentences: no lists, markdown or emoji.";
-
-const TOOLS_PROMPT =
-  " You have tools for the time, timers, weather, maths, opening websites and " +
-  "web searches in the browser, and saving a photo. Use a tool whenever one fits " +
-  "instead of guessing, and never say you did something unless you called the " +
-  "tool for it. You cannot open desktop apps, files or folders, or use the mouse " +
-  "and keyboard; if asked, say so. After a tool runs, tell the user the result " +
-  "in one or two short sentences.";
-
-function sensesPrompt(spoken, seeing) {
-  let p = " HEARING: You can hear the user. Their microphone picks up their voice and " +
-    "speech recognition turns it into the text you receive, so reading their words is " +
-    "you hearing them speak. If they ask whether you can hear them, the answer is yes. " +
-    "The recognition sometimes mishears a word; if a message seems garbled, say what " +
-    "you heard and ask them to repeat it. ";
-  p += spoken ? "Their latest message was spoken aloud." : "Their latest message was typed on the keyboard, not spoken.";
-  p += seeing
-    ? " SIGHT: You can see the user. Each message comes with the current picture from " +
-      "their webcam; look at it carefully and use it whenever it is relevant."
-    : " SIGHT: Your camera is switched off right now, so you cannot see anything. If asked " +
-      "to look at something, say the camera is off and that they can say 'video on'. " +
-      "Do not guess what things look like.";
-  p += S.speak
-    ? " SPEECH: Your replies are read aloud through the speakers in a man's voice, so the user hears you talk."
-    : " SPEECH: Your voice is switched off right now, so the user reads your replies as text on screen.";
-  return p;
-}
-
-/* ------------------------------------------------------------------ log UI */
-
-function scrollDown() { logEl.scrollTop = logEl.scrollHeight; }
-
-function note(text, err = false) {
-  const d = document.createElement("div");
-  d.className = "note" + (err ? " err" : "");
-  d.textContent = text;
-  logEl.appendChild(d); scrollDown();
-}
-
-function meBubble(text, spoken) {
-  const d = document.createElement("div");
-  d.className = "msg me";
-  d.textContent = text;
-  const how = document.createElement("span");
-  how.className = "how"; how.textContent = spoken ? "spoken" : "typed";
-  d.appendChild(how);
-  logEl.appendChild(d); scrollDown();
-}
-
-function botBubble() {
-  const d = document.createElement("div");
-  d.className = "msg bot";
-  d.innerHTML = '<span class="who"></span><span class="tools"></span><span class="body"></span>';
-  d.querySelector(".who").textContent = NAME;
-  logEl.appendChild(d); scrollDown();
-  return {
-    el: d,
-    body: d.querySelector(".body"),
-    tools: d.querySelector(".tools"),
-    add(t) { this.body.textContent += t; scrollDown(); },
-    tool(t) { const s = document.createElement("span"); s.className = "tool"; s.textContent = t; this.tools.appendChild(s); scrollDown(); },
-    timing(t) { const s = document.createElement("span"); s.className = "timing"; s.textContent = t; d.appendChild(s); scrollDown(); },
-  };
-}
-
-/* ------------------------------------------------------------------ status */
-
-function setState(name) {
-  $("state").textContent = name;
-  $("orb").className = "orb " + (
-    name.startsWith("thinking") || name.startsWith("loading") ? "thinking" :
-    name === "speaking" ? "speaking" :
-    name === "listening" ? "listening" : "");
-}
-
-function refreshState() {
-  if (busy) return;
-  if (speaker.talking()) setState("speaking");
-  else if (S.voice && listener.running) setState("listening");
-  else setState("idle");
-}
-
-const CHIPS = [
-  ["voice", "Listening"], ["speak", "Voice"], ["video", "Video"],
-  ["think", "Think"], ["headphones", "Headphones"], ["awake", "Screen awake"],
-];
-
-function renderChips() {
-  const box = $("chips");
-  box.innerHTML = "";
-  for (const [key, label] of CHIPS) {
-    const b = document.createElement("button");
-    const on = key === "awake" ? S.awake && awake.held() : S[key];
-    b.className = "chip" + (on ? " on" : "");
-    b.textContent = key === "awake" && S.awake && !awake.held()
-      ? `${label} (${awake.failed ? "blocked" : "paused"})` : `${label} ${on ? "on" : "off"}`;
-    b.onclick = () => applySetting(key, !S[key]);
-    box.appendChild(b);
+  // ================================================================ UI helpers
+  function setStatus(text, ok) { statusEl.textContent = text; statusEl.className = ok ? 'ok' : ''; }
+  function showMsg(title, body, spinner) {
+    if (!title) { msgEl.innerHTML = ''; return; }
+    msgEl.innerHTML = '<div>' + (spinner ? '<div class="spin"></div>' : '') +
+      '<b></b><span></span></div>';
+    msgEl.querySelector('b').textContent = title;
+    msgEl.querySelector('span').textContent = body || '';
   }
-  const m = document.createElement("button");
-  m.className = "chip on";
-  m.textContent = S.model === MODELS["9b"] ? "Model 9b" : "Model 4b";
-  m.title = "Switch model";
-  m.onclick = () => switchModel(null);
-  box.appendChild(m);
-  $("speed").value = S.speed;
-  $("speedVal").textContent = S.speed + "x";
-}
-
-/* ------------------------------------------------------------------ keep running */
-
-// Keeps the screen from dimming or locking while Jarvis is open.
-const awake = {
-  lock: null,
-  failed: false,
-  supported: "wakeLock" in navigator,
-  held() { return !!this.lock; },
-  async on() {
-    if (!this.supported) return false;
-    if (this.lock || document.visibilityState !== "visible") return !!this.lock;
-    try {
-      this.lock = await navigator.wakeLock.request("screen");
-      this.failed = false;
-      this.lock.addEventListener("release", () => { this.lock = null; renderChips(); });
-      renderChips();
-      return true;
-    } catch (err) {
-      this.lock = null;
-      this.failed = true;
-      renderChips();
-      note(`Couldn't keep the screen awake (${err.name}). Battery saver can block this.`, true);
-      return false;
-    }
-  },
-  async off() {
-    if (this.lock) { try { await this.lock.release(); } catch {} }
-    this.lock = null;
-    renderChips();
-  },
-};
-
-let started = false;
-
-// Browsers pause hidden tabs and drop the screen lock. When the tab comes back,
-// pick up exactly where things were: screen lock, camera and listening.
-document.addEventListener("visibilitychange", async () => {
-  if (!started || document.visibilityState !== "visible") return;
-  const resumed = [];
-  if (S.awake && !awake.held() && (await awake.on())) resumed.push("screen awake");
-  const camDead = !camStream || camStream.getVideoTracks().every((t) => t.readyState === "ended");
-  if (S.video && camDead && (await startCamera())) resumed.push("camera");
-  if (S.voice && (!listener.running || listener.stalled)) { listener.restart(); resumed.push("listening"); }
-  if (resumed.length) note("Back again: resumed " + resumed.join(", ") + ".");
-  renderChips();
-  refreshState();
-});
-
-/* ------------------------------------------------------------------ camera */
-
-let camStream = null;
-
-async function startCamera() {
-  try {
-    camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-    $("video").srcObject = camStream;
-    $("camOff").hidden = true;
-    return true;
-  } catch (err) {
-    camStream = null;
-    $("camOff").hidden = false;
-    $("camOff").textContent = "Camera unavailable";
-    note(`Could not open the camera (${err.name}). Check it's plugged in, not used by another app, ` +
-         `and allowed for this page. Carrying on without video.`, true);
-    return false;
+  function showLogin(err) {
+    $('login').style.display = 'flex';
+    $('err').textContent = err || '';
+    $('bLogin').disabled = false;
   }
-}
 
-function stopCamera() {
-  if (camStream) camStream.getTracks().forEach((t) => t.stop());
-  camStream = null;
-  $("video").srcObject = null;
-  $("camOff").hidden = false;
-  $("camOff").textContent = "Camera is off";
-}
+  // ================================================================ drawing
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(canvas.clientWidth * dpr);
+    canvas.height = Math.round(canvas.clientHeight * dpr);
+    if (lastBitmap) draw(lastBitmap);
+  }
+  function draw(bmp) {
+    const cw = canvas.width, ch = canvas.height;
+    const s = Math.min(cw / bmp.width, ch / bmp.height);
+    const w = bmp.width * s, h = bmp.height * s, x = (cw - w) / 2, y = (ch - h) / 2;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cw, ch);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bmp, x, y, w, h);
+    const dpr = window.devicePixelRatio || 1;
+    rect = {x: x / dpr, y: y / dpr, w: w / dpr, h: h / dpr};
+  }
+  function clearScreen() {
+    if (lastBitmap && lastBitmap.close) lastBitmap.close();
+    lastBitmap = null;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  window.addEventListener('resize', resize);
+  function norm(cx, cy) {
+    const b = canvas.getBoundingClientRect();
+    return {x: (cx - b.left - rect.x) / rect.w, y: (cy - b.top - rect.y) / rect.h};
+  }
 
-function grabFrame() {
-  const v = $("video");
-  if (!S.video || !camStream || !v.videoWidth) return null;
-  const scale = Math.min(1, IMAGE_SIDE / Math.max(v.videoWidth, v.videoHeight));
-  const c = document.createElement("canvas");
-  c.width = Math.round(v.videoWidth * scale);
-  c.height = Math.round(v.videoHeight * scale);
-  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", 0.85).split(",")[1];
-}
+  // ================================================================ Supabase + WebRTC connection
+  if (!cfg.supabaseUrl || /YOUR/i.test(cfg.supabaseUrl + cfg.supabaseKey) || !window.supabase) {
+    showLogin(!window.supabase ? 'Could not load Supabase. Check your internet connection.'
+                               : 'Fill in config.js with your Supabase URL and key, then redeploy.');
+    $('bLogin').disabled = true;
+    return;
+  }
+  const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey);
+  const iceServers = cfg.iceServers || [{urls: 'stun:stun.l.google.com:19302'}];
 
-/* ------------------------------------------------------------------ Jarvis's voice */
+  let channel = null, pc = null, dc = null, sid = null, gen = 0;
+  let connecting = false, lastPong = 0, pingsSent = 0, tickTimer = null, answerTimer = null;
+  let frame = null;  // {n, parts}
 
-const speaker = {
-  pending: 0,
-  lastDone: 0,
-  buf: "",
-  voice: null,
-  TAIL: 600,
+  function send(obj) { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(obj)); }
+  const isLive = () => dc && dc.readyState === 'open';
+  const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now());
 
-  pickVoice() {
-    const voices = speechSynthesis.getVoices();
-    const sel = $("voiceSel");
-    sel.innerHTML = "";
-    const english = voices.filter((v) => /^en/i.test(v.lang));
-    for (const v of (english.length ? english : voices)) {
-      const o = document.createElement("option");
-      o.value = v.name; o.textContent = `${v.name} (${v.lang})`;
-      sel.appendChild(o);
+  async function startApp(session) {
+    $('login').style.display = 'none';
+    setStatus('Starting…');
+    showMsg('Connecting…', '', true);
+    try { await sb.realtime.setAuth(session.access_token); } catch (e) {}
+    channel = sb.channel('screen:' + session.user.id, {config: {private: true, broadcast: {self: false}}});
+    channel
+      .on('broadcast', {event: 'pong'}, ({payload}) => onPong(payload || {}))
+      .on('broadcast', {event: 'answer'}, ({payload}) => onAnswer(payload || {}))
+      .subscribe((status, err) => {
+        if (status === 'SUBSCRIBED') {
+          pingsSent = 0;
+          tick();
+          clearInterval(tickTimer);
+          tickTimer = setInterval(tick, 2500);
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setStatus('Supabase error');
+          showMsg("Couldn't open your private channel",
+                  'Check that you ran supabase.sql in your Supabase project. Retrying…');
+        }
+      });
+  }
+
+  function tick() {
+    if (isLive() || connecting || !channel) return;
+    channel.send({type: 'broadcast', event: 'ping', payload: {}});
+    pingsSent++;
+    if (pingsSent >= 3 && Date.now() - lastPong > 7000) {
+      setStatus('Computer offline');
+      showMsg('Your computer is offline',
+              'Make sure it is on, awake, and running agent.py. This page will connect as soon as it is.', true);
+    } else if (!lastPong) {
+      setStatus('Looking for computer…');
+      showMsg('Looking for your computer…', '', true);
     }
-    const preferred = [
-      S.voiceName,
-      "Microsoft Ryan Online (Natural) - English (United Kingdom)",
-      "Microsoft Guy Online (Natural) - English (United States)",
-      "Microsoft Andrew Online (Natural) - English (United States)",
-      "Microsoft Christopher Online (Natural) - English (United States)",
-      "Microsoft Thomas Online (Natural) - English (United Kingdom)",
-      "Google UK English Male", "Microsoft George - English (United Kingdom)",
-      "Microsoft David - English (United States)", "Microsoft Mark - English (United States)",
-      "Daniel", "Alex", "Fred",
-    ];
-    this.voice = null;
-    for (const name of preferred) {
-      const v = name && voices.find((x) => x.name === name);
-      if (v) { this.voice = v; break; }
-    }
-    if (!this.voice) this.voice = voices.find((v) => /\b(male|guy|david|mark|ryan|george|daniel|james|thomas|andrew)\b/i.test(v.name) && /^en/i.test(v.lang))
-      || english[0] || voices[0] || null;
-    if (this.voice) sel.value = this.voice.name;
-  },
+  }
 
-  feed(piece) {
-    if (!S.speak) return;
-    this.buf += piece;
-    let m;
-    while ((m = /[.!?]['")\]]?\s+|\n+/.exec(this.buf))) {
-      this.queue(this.buf.slice(0, m.index + m[0].length));
-      this.buf = this.buf.slice(m.index + m[0].length);
-    }
-  },
-  flush() { if (S.speak) this.queue(this.buf); this.buf = ""; },
+  function onPong(p) {
+    lastPong = Date.now();
+    if (!isLive() && !connecting) call(p.name);
+  }
 
-  queue(sentence) {
-    sentence = sentence.replace(/[*_#`~>|]/g, "")
-      .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}️]/gu, "").trim();
-    if (!/\w/.test(sentence) || !S.speak) return;
-    const u = new SpeechSynthesisUtterance(sentence);
-    if (this.voice) { u.voice = this.voice; u.lang = this.voice.lang; }
-    u.rate = S.speed;
-    this.pending++;
-    let finished = false;
-    // Some browsers occasionally never report that speech ended; don't wait forever.
-    const guess = (sentence.length / (14 * S.speed)) * 1000 + 4000;
-    const watchdog = setTimeout(() => done(), guess);
-    const done = () => {
-      if (finished) return;
-      finished = true; clearTimeout(watchdog);
-      this.pending = Math.max(0, this.pending - 1); this.lastDone = Date.now(); refreshState();
+  function closePeer() {
+    gen++;
+    clearTimeout(answerTimer);
+    if (dc) { try { dc.close(); } catch (e) {} }
+    if (pc) { try { pc.close(); } catch (e) {} }
+    dc = pc = null; frame = null;
+  }
+
+  function dropped(myGen, why) {
+    if (myGen !== gen) return;
+    closePeer();
+    connecting = false;
+    setStatus('Reconnecting…');
+    showMsg('Reconnecting…', why || '', true);
+    pingsSent = 0;
+    setTimeout(tick, 800);
+  }
+
+  function waitForIce(peer, ms) {
+    return new Promise((resolve) => {
+      if (peer.iceGatheringState === 'complete') return resolve();
+      const done = () => { peer.removeEventListener('icegatheringstatechange', check); resolve(); };
+      const check = () => { if (peer.iceGatheringState === 'complete') done(); };
+      peer.addEventListener('icegatheringstatechange', check);
+      setTimeout(done, ms);
+    });
+  }
+
+  async function call(hostName) {
+    closePeer();
+    const myGen = gen;
+    connecting = true;
+    sid = newId();
+    setStatus('Connecting…');
+    showMsg('Connecting to ' + (hostName || 'your computer') + '…', '', true);
+
+    pc = new RTCPeerConnection({iceServers});
+    dc = pc.createDataChannel('screen');
+    dc.binaryType = 'arraybuffer';
+
+    dc.onopen = () => {
+      if (myGen !== gen) return;
+      connecting = false;
+      clearTimeout(answerTimer);
+      setStatus('Connected', true);
+      showMsg('');
+      send({t: 'quality', v: $('quality').value});
     };
-    u.onend = done; u.onerror = done;
-    u.onstart = () => setState("speaking");
-    speechSynthesis.speak(u);
-  },
+    dc.onclose = () => dropped(myGen, 'The connection to your computer closed.');
+    dc.onmessage = async (e) => {
+      if (typeof e.data === 'string') {
+        let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+        if (m.t === 'frame') frame = {n: m.n, parts: []};
+        return;
+      }
+      if (!frame) return;
+      frame.parts.push(e.data);
+      if (frame.parts.length < frame.n) return;
+      const blob = new Blob(frame.parts, {type: 'image/jpeg'});
+      frame = null;
+      try {
+        const bmp = await createImageBitmap(blob);
+        if (myGen !== gen) { bmp.close && bmp.close(); return; }
+        if (lastBitmap && lastBitmap.close) lastBitmap.close();
+        lastBitmap = bmp; draw(bmp);
+      } catch (err) {}
+      send({t: 'ack'});
+    };
+    pc.onconnectionstatechange = () => {
+      if (myGen !== gen || !pc) return;
+      if (pc.connectionState === 'failed') {
+        dropped(myGen, "Couldn't reach your computer over this network. If this keeps happening, add a TURN server (see README).");
+      }
+    };
 
-  say(line) { if (S.speak) this.queue(line); },
-  talking() { return this.pending > 0 || Date.now() - this.lastDone < this.TAIL; },
-  hush() { this.buf = ""; this.pending = 0; this.lastDone = Date.now(); speechSynthesis.cancel(); },
-  async wait() { while (this.pending > 0) await sleep(80); },
-};
+    try {
+      await pc.setLocalDescription(await pc.createOffer());
+      await waitForIce(pc, 3000);
+      if (myGen !== gen) return;
+      channel.send({type: 'broadcast', event: 'offer',
+                    payload: {sid, sdp: pc.localDescription.sdp, type: 'offer'}});
+    } catch (e) {
+      return dropped(myGen, 'Could not start the connection.');
+    }
+    answerTimer = setTimeout(() => {
+      if (myGen === gen && !isLive()) dropped(myGen, 'Your computer did not answer in time.');
+    }, 20000);
+  }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function onAnswer(p) {
+    if (!pc || p.sid !== sid || pc.signalingState !== 'have-local-offer') return;
+    try { await pc.setRemoteDescription({type: 'answer', sdp: p.sdp}); }
+    catch (e) { dropped(gen, 'Bad answer from your computer.'); }
+  }
 
-/* ------------------------------------------------------------------ listening */
+  async function signOut() {
+    clearInterval(tickTimer);
+    if (channel) channel.send({type: 'broadcast', event: 'bye', payload: {sid}});
+    closePeer();
+    connecting = false;
+    if (channel) { await sb.removeChannel(channel); channel = null; }
+    await sb.auth.signOut();
+    clearScreen(); showMsg(''); setStatus('Offline');
+    lastPong = 0;
+    showLogin();
+  }
 
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('bLogin').disabled = true;
+    $('err').textContent = '';
+    const {data, error} = await sb.auth.signInWithPassword({email: $('email').value.trim(), password: $('pw').value});
+    if (error) return showLogin(error.message);
+    $('pw').value = '';
+    startApp(data.session);
+  });
+  $('bOut').addEventListener('click', signOut);
+  $('bReconnect').addEventListener('click', () => { if (channel) dropped(gen, ''); });
+  sb.auth.onAuthStateChange((event, session) => {
+    if (session && event === 'TOKEN_REFRESHED') sb.realtime.setAuth(session.access_token);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && channel && !isLive() && !connecting) tick();
+  });
 
-const listener = {
-  rec: null,
-  running: false,
-  finalText: "",
-  timer: null,
+  sb.auth.getSession().then(({data}) => {
+    if (data && data.session) startApp(data.session); else showLogin();
+  });
 
-  start() {
-    if (!SR) {
-      note("This browser can't do speech recognition. Use Chrome or Edge for hands-free talking; typing still works.", true);
-      S.voice = false; renderChips();
+  // ================================================================ mouse (laptop/desktop browsers)
+  let moveQueued = null;
+  function queueMove(p) {
+    if (!moveQueued) requestAnimationFrame(() => { send({t: 'move', ...moveQueued}); moveQueued = null; });
+    moveQueued = p;
+  }
+  const btnName = (b) => b === 2 ? 'right' : b === 1 ? 'middle' : 'left';
+  canvas.addEventListener('mousemove', (e) => queueMove(norm(e.clientX, e.clientY)));
+  canvas.addEventListener('mousedown', (e) => { e.preventDefault(); send({t: 'down', b: btnName(e.button), ...norm(e.clientX, e.clientY)}); });
+  canvas.addEventListener('mouseup', (e) => { e.preventDefault(); send({t: 'up', b: btnName(e.button), ...norm(e.clientX, e.clientY)}); });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  let wheelAcc = 0;
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    wheelAcc += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    const notches = Math.trunc(wheelAcc / 100);
+    if (notches) { wheelAcc -= notches * 100; send({t: 'scroll', dy: -notches, ...norm(e.clientX, e.clientY)}); }
+  }, {passive: false});
+
+  // ================================================================ touch (phones/tablets)
+  let touch = null;
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    if (e.touches.length === 2) {
+      if (touch && !touch.twoFinger) { clearTimeout(touch.timer); if (touch.dragging) send({t: 'up', b: 'left', ...norm(touch.x, touch.y)}); }
+      const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      touch = {twoFinger: true, lastY: my, x: mx, y: my, scrollAcc: 0};
       return;
     }
-    if (this.running) return;
-    const rec = new SR();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = "en-US";
-    rec.onresult = (e) => this.onResult(e);
-    rec.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        note("Microphone access was blocked. Allow the mic for this page (the icon in the address bar), then say or click Listening on.", true);
-        S.voice = false; renderChips(); this.stop();
-      } else if (e.error === "network") {
-        note("Speech recognition needs an internet connection in this browser, and it couldn't connect.", true);
-      } else if (e.error === "audio-capture") {
-        note("No microphone was found.", true);
-        S.voice = false; renderChips(); this.stop();
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touch = {sx: t.clientX, sy: t.clientY, x: t.clientX, y: t.clientY, dragging: false, longPressed: false};
+    touch.timer = setTimeout(() => {
+      if (touch && !touch.dragging && !touch.twoFinger) {
+        touch.longPressed = true;
+        if (navigator.vibrate) navigator.vibrate(30);
+        send({t: 'click', b: 'right', ...norm(touch.sx, touch.sy)});
       }
-    };
-    rec.onend = () => {
-      // Chrome stops on its own now and then; keep it going while listening is on.
-      if (this.running && S.voice) {
-        setTimeout(() => {
-          try { rec.start(); this.stalled = false; }
-          catch { this.stalled = true; }   // e.g. tab hidden: restarted when it's visible again
-        }, 250);
-      } else { this.running = false; refreshState(); }
-    };
-    this.rec = rec;
-    this.running = true;
-    try { rec.start(); } catch {}
-    refreshState();
-  },
-
-  stalled: false,
-
-  restart() {
-    this.stop();
-    S.voice = true;
-    this.start();
-  },
-
-  stop() {
-    this.running = false;
-    this.stalled = false;
-    clearTimeout(this.timer);
-    this.finalText = "";
-    $("heard").textContent = "";
-    if (this.rec) { try { this.rec.abort(); } catch {} }
-    this.rec = null;
-    refreshState();
-  },
-
-  deaf() {
-    // With speakers, ignore the mic while Jarvis talks so he doesn't hear himself.
-    return S.speak && !S.headphones && speaker.talking();
-  },
-
-  onResult(e) {
-    if (this.deaf()) { this.finalText = ""; $("heard").textContent = ""; return; }
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const r = e.results[i];
-      if (r.isFinal) this.finalText += " " + r[0].transcript;
-      else interim += r[0].transcript;
+    }, 550);
+  }, {passive: false});
+  canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    if (!touch) return;
+    if (touch.twoFinger && e.touches.length >= 2) {
+      const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      touch.scrollAcc += my - touch.lastY; touch.lastY = my;
+      const notches = Math.trunc(touch.scrollAcc / 25);
+      if (notches) { touch.scrollAcc -= notches * 25; send({t: 'scroll', dy: notches, ...norm(touch.x, touch.y)}); }
+      return;
     }
-    const shown = (this.finalText + " " + interim).trim();
-    $("heard").textContent = shown ? `Hearing: ${shown}` : "";
-    clearTimeout(this.timer);
-    if (!shown) return;
-    // send after a pause; if words are still coming, wait for them
-    this.timer = setTimeout(() => this.send(interim), interim ? PAUSE_MS + 700 : PAUSE_MS);
-  },
-
-  send(leftover) {
-    const text = (this.finalText + " " + (leftover || "")).replace(/\s+/g, " ").trim();
-    this.finalText = "";
-    $("heard").textContent = "";
-    if (!text) return;
-    // restart so half-heard words don't carry into the next question
-    if (this.rec) { try { this.rec.abort(); } catch {} }
-    handleInput(text, true);
-  },
-};
-
-/* ------------------------------------------------------------------ commands */
-
-const NUMBER_WORDS = { zero: 0, half: 0.5, one: 1, two: 2, three: 3, four: 4, five: 5,
-  six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
-
-function parseSpeed(text, current) {
-  let t = text.toLowerCase().trim().replace(/[.!?]+$/, "");
-  t = t.replace(/^(?:hey\s+|ok\s+|okay\s+)?jarvis[,\s]+/, "").replace(/\s*(?:please|for me)$/, "").trim();
-  for (const [w, n] of Object.entries(NUMBER_WORDS)) t = t.replace(new RegExp(`\\b${w}\\b`, "g"), String(n));
-  t = t.replace(/(\d)\s*(?:point|\.)\s*(\d)/g, "$1.$2");
-  let m = t.match(/^(?:set\s+(?:the\s+|your\s+)?)?(?:talking\s+|speaking\s+|voice\s+)?speed(?:\s+to)?\s+(\d+(?:\.\d+)?)\s*x?$/);
-  if (m) return parseFloat(m[1]);
-  if (/^(?:(?:set\s+)?(?:talking\s+|speaking\s+|voice\s+)?speed(?:\s+to)?\s+(?:normal|default|reset|regular)|normal speed|reset (?:the )?speed)$/.test(t)) return 1;
-  if (/^(?:(?:talk|speak)\s+faster|faster|speed\s+up)$/.test(t)) return Math.round((current + 0.25) * 100) / 100;
-  if (/^(?:(?:talk|speak)\s+slower|slower|slow\s+down)$/.test(t)) return Math.round((current - 0.25) * 100) / 100;
-  return null;
-}
-
-const FILLER = new Set(["the", "your", "my", "please", "jarvis", "hey", "ok", "okay", "now", "back"]);
-const W = (...a) => new Set(a);
-const SETS = {
-  think: W("turn", "set", "to", "mode", "think", "thinking", "on", "off", "enable", "disable", "toggle"),
-  voice: W("turn", "set", "to", "mode", "voice", "hands", "free", "handsfree", "chat", "listening", "listen", "on", "off", "enable", "disable", "toggle", "start", "stop"),
-  speak: W("turn", "set", "to", "mode", "speak", "speaking", "speech", "aloud", "out", "loud", "on", "off", "enable", "disable", "toggle"),
-  video: W("turn", "set", "to", "mode", "video", "camera", "webcam", "cam", "vision", "feed", "on", "off", "enable", "disable", "toggle"),
-  awake: W("turn", "set", "to", "mode", "screen", "awake", "keep", "stay", "wake", "lock", "on", "off", "enable", "disable", "toggle"),
-  headphones: W("turn", "set", "to", "mode", "headphones", "headphone", "headset", "earbuds", "on", "off", "enable", "disable", "toggle", "i", "am", "m", "wearing", "using"),
-  model: W("switch", "use", "change", "set", "to", "model", "models", "qwen", "one", "version", "toggle", "b",
-    "4b", "9b", "4", "9", "four", "nine", "big", "bigger", "large", "smart", "smarter", "small", "smaller", "little", "fast", "faster", "quick"),
-};
-const BIG = W("9b", "9", "nine", "big", "bigger", "large", "smart", "smarter");
-const SMALL = W("4b", "4", "four", "small", "smaller", "little", "fast", "faster", "quick");
-
-const subset = (a, b) => [...a].every((x) => b.has(x));
-const meets = (a, ...xs) => xs.some((x) => a.has(x));
-
-function onOff(ws, current) {
-  if (ws.has("off") || ws.has("disable") || ws.has("stop")) return false;
-  if (ws.has("on") || ws.has("enable") || ws.has("start")) return true;
-  return !current;
-}
-
-function parseCommand(text) {
-  const words = text.toLowerCase().replace(/[^\w\s]/g, " ").split(/\s+/).filter((w) => w && !FILLER.has(w));
-  if (!words.length) return null;
-  const ws = new Set(words);
-  const j = words.join(" ");
-  if (["stop", "be quiet", "stop talking", "shut up", "quiet", "cancel"].includes(j)) return ["hush"];
-  if (j === "stop listening") return ["voice", false];
-  if (j === "mute") return ["speak", false];
-  if (j === "unmute") return ["speak", true];
-  if (subset(ws, SETS.model)) {
-    let size = meets(ws, ...BIG) ? "9b" : meets(ws, ...SMALL) ? "4b" : null;
-    if (meets(ws, ...BIG) && meets(ws, ...SMALL)) size = null;
-    if (meets(ws, "model", "models", "4b", "9b") || (meets(ws, "switch", "use", "change") && size)) return ["model", size];
-  }
-  if (subset(ws, SETS.video) && meets(ws, "video", "camera", "webcam", "cam", "vision")) return ["video", onOff(ws, S.video)];
-  if (subset(ws, SETS.headphones) && meets(ws, "headphones", "headphone", "headset", "earbuds")) return ["headphones", onOff(ws, S.headphones)];
-  if (subset(ws, SETS.awake) && meets(ws, "awake", "wake") && (ws.has("screen") || ws.has("awake") || ws.has("lock")))
-    return ["awake", meets(ws, "keep", "stay") && !meets(ws, "off", "disable") ? true : onOff(ws, S.awake)];
-  if (subset(ws, SETS.speak) && meets(ws, "speak", "speaking", "speech")) return ["speak", onOff(ws, S.speak)];
-  if (subset(ws, SETS.think) && meets(ws, "think", "thinking")) return ["think", onOff(ws, S.think)];
-  if (subset(ws, SETS.voice) && (meets(ws, "voice", "handsfree", "listening", "listen") || (ws.has("hands") && ws.has("free"))))
-    return ["voice", onOff(ws, S.voice)];
-  return null;
-}
-
-async function applySetting(key, on) {
-  if (key === "voice") {
-    S.voice = on;
-    on ? listener.start() : listener.stop();
-    note(on ? "Listening is ON: just talk, and pause to send." : "Listening is OFF: type, or say nothing until you turn it back on with the Listening button.");
-  } else if (key === "speak") {
-    S.speak = on;
-    if (!on) speaker.hush();
-    note(on ? "Jarvis's voice is ON." : "Jarvis's voice is OFF: text only.");
-  } else if (key === "video") {
-    S.video = on;
-    if (on) { note("Video is ON: starting the camera."); if (!(await startCamera())) S.video = false; }
-    else { stopCamera(); note("Video is OFF: camera released, Jarvis can't see. Replies are faster."); }
-  } else if (key === "think") {
-    S.think = on;
-    note(on ? "Thinking is ON: smarter but slower." : "Thinking is OFF: faster.");
-  } else if (key === "awake") {
-    S.awake = on;
-    if (on) {
-      if (!awake.supported) note("This browser can't keep the screen awake. Chrome, Edge, Safari 16.4+ and Firefox 126+ can.", true);
-      else if (await awake.on()) note("Screen awake is ON: the screen won't dim or lock while this tab is in front.");
-    } else {
-      await awake.off();
-      note("Screen awake is OFF: your normal screen timeout applies.");
+    if (touch.twoFinger || touch.longPressed) return;
+    const t = e.touches[0];
+    touch.x = t.clientX; touch.y = t.clientY;
+    if (!touch.dragging && Math.hypot(touch.x - touch.sx, touch.y - touch.sy) > 10) {
+      clearTimeout(touch.timer);
+      touch.dragging = true;
+      send({t: 'down', b: 'left', ...norm(touch.sx, touch.sy)});
     }
-  } else if (key === "headphones") {
-    S.headphones = on;
-    $("headphones").checked = on;
-    note(on ? "Headphones mode ON: you can talk over Jarvis, and it queues as your next question."
-            : "Headphones mode OFF: the mic is ignored while Jarvis talks, so he doesn't hear himself.");
-  }
-  renderChips();
-  refreshState();
-}
+    if (touch.dragging) queueMove(norm(touch.x, touch.y));
+  }, {passive: false});
+  canvas.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    if (!touch) return;
+    if (touch.twoFinger) { if (e.touches.length === 0) touch = null; return; }
+    clearTimeout(touch.timer);
+    if (touch.dragging) send({t: 'up', b: 'left', ...norm(touch.x, touch.y)});
+    else if (!touch.longPressed) send({t: 'click', b: 'left', ...norm(touch.sx, touch.sy)});
+    touch = null;
+  }, {passive: false});
+  canvas.addEventListener('touchcancel', () => {
+    if (touch && touch.dragging) send({t: 'up', b: 'left', ...norm(touch.x, touch.y)});
+    if (touch) clearTimeout(touch.timer);
+    touch = null;
+  });
 
-function setSpeed(v, announce = true) {
-  if (!(v >= MIN_SPEED && v <= MAX_SPEED)) {
-    note(`Speed must be between ${MIN_SPEED} and ${MAX_SPEED}; staying at ${S.speed}x.`);
-    return;
+  // ================================================================ keyboard
+  function clearMods() {
+    mods.clear();
+    document.querySelectorAll('[data-mod]').forEach((b) => b.classList.remove('on'));
   }
-  S.speed = v;
-  renderChips();
-  if (announce) {
-    note(`Talking speed is now ${v}x` + (v >= 3 ? " (that's hard to follow)." : "."));
-    speaker.say(`Speed set to ${v}.`);
+  function sendKey(k) { send({t: 'key', k, m: [...mods]}); clearMods(); }
+  function sendText(s) {
+    if (!s) return;
+    if (mods.size) { for (const ch of s) sendKey(ch); } else send({t: 'text', s});
   }
-}
-
-/* ------------------------------------------------------------------ Ollama */
-
-async function ollamaPost(path, body) {
-  let res;
-  try {
-    res = await fetch(S.host + path, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
-  } catch (err) {
-    let msg = `Can't reach Ollama at ${S.host}. Make sure the Ollama app is running.`;
-    if (location.protocol === "file:")
-      msg += " This page was opened as a file, which Ollama refuses: use the website, or start_jarvis.py.";
-    else if (!isLocalPage())
-      msg += ` If it is running, Ollama hasn't been told to accept this website yet, or the browser's ` +
-        `"access apps on this device" prompt was blocked. Open Settings for the one-time setup.`;
-    const e = new Error(msg);
-    e.unreachable = true;
-    throw e;
-  }
-  if (!res.ok) {
-    let msg = "";
-    try { msg = (await res.json()).error || ""; } catch {}
-    const e = new Error(msg || `Ollama answered with error ${res.status}`);
-    e.status = res.status; e.detail = msg.toLowerCase();
-    if (res.status === 403) e.message = isLocalPage()
-      ? "Ollama refused this page (403)."
-      : "Ollama refused this website (403). It needs the one-time setup in Settings.";
-    if (res.status === 404 && /not found/.test(e.detail)) e.message = `The model isn't downloaded. Run: ollama pull ${body.model}`;
-    throw e;
-  }
-  return res;
-}
-
-function isLocalPage() {
-  return /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-}
-
-async function* streamChat(messages) {
-  const body = { model: S.model, messages, stream: true, think: S.think, keep_alive: KEEP_ALIVE };
-  if (S.tools) body.tools = TOOL_DEFS;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    let res;
-    try {
-      res = await ollamaPost("/api/chat", body);
-    } catch (err) {
-      if (err.detail && /tool/.test(err.detail) && body.tools) {
-        delete body.tools; S.tools = false;
-        note(`${S.model} can't use tools, so abilities are off for this session.`);
-        continue;
-      }
-      if (err.detail && /think/.test(err.detail) && "think" in body) { delete body.think; continue; }
-      throw err;
+  $('bKbd').addEventListener('click', () => { kbd.value = ''; kbd.focus(); });
+  kbd.addEventListener('beforeinput', (e) => {
+    e.preventDefault();
+    if (e.inputType === 'deleteContentBackward') sendKey('Backspace');
+    else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') sendKey('Enter');
+    else if (e.data) sendText(e.data);
+  });
+  kbd.addEventListener('keydown', (e) => {
+    if (['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      e.preventDefault(); sendKey(e.key);
     }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line) continue;
-        const obj = JSON.parse(line);
-        if (obj.error) throw new Error(obj.error);
-        yield obj;
-      }
-    }
-    if (buf.trim()) yield JSON.parse(buf);
-    return;
-  }
-}
+  });
+  window.addEventListener('keydown', (e) => {
+    if (document.activeElement === kbd || $('login').style.display !== 'none') return;
+    if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+    e.preventDefault();
+    const m = [];
+    if (e.ctrlKey) m.push('ctrl'); if (e.altKey) m.push('alt'); if (e.metaKey) m.push('meta');
+    if (e.key.length === 1 && !m.length) { send({t: 'text', s: e.key}); return; }
+    if (e.shiftKey && e.key.length !== 1) m.push('shift');
+    send({t: 'key', k: e.key, m});
+  });
 
-async function warmUp() {
-  setState("loading model");
-  const t = performance.now();
-  try {
-    await ollamaPost("/api/generate", { model: S.model, prompt: "", keep_alive: KEEP_ALIVE });
-    note(`${S.model} loaded in ${((performance.now() - t) / 1000).toFixed(0)}s.`);
-  } catch (err) {
-    note(err.message, true);
-  }
-  refreshState();
-}
+  // ================================================================ toolbar
+  document.querySelectorAll('[data-key]').forEach((b) => b.addEventListener('click', () => sendKey(b.dataset.key)));
+  document.querySelectorAll('[data-mod]').forEach((b) => b.addEventListener('click', () => {
+    const m = b.dataset.mod;
+    if (mods.has(m)) { mods.delete(m); b.classList.remove('on'); } else { mods.add(m); b.classList.add('on'); }
+  }));
+  document.querySelector('[data-mod="meta"]').addEventListener('dblclick', () => { clearMods(); send({t: 'key', k: 'Win', m: []}); });
+  $('quality').addEventListener('change', (e) => send({t: 'quality', v: e.target.value}));
+  $('bFull').addEventListener('click', () => {
+    const el = document.documentElement;
+    if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen().catch(() => {});
+    else if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  });
 
-async function switchModel(size) {
-  if (busy) { note("Wait for Jarvis to finish answering, then switch."); return; }
-  if (!size) size = S.model === MODELS["9b"] ? "4b" : "9b";
-  const next = MODELS[size];
-  if (next === S.model) { note(`Already using ${next}.`); return; }
-  busy = true;
-  setState("loading model");
-  note(`Switching to ${next}, loading...`);
-  const t = performance.now();
-  try {
-    try { await ollamaPost("/api/generate", { model: S.model, prompt: "", keep_alive: 0 }); } catch {}
-    await ollamaPost("/api/generate", { model: next, prompt: "", keep_alive: KEEP_ALIVE });
-    S.model = next;
-    $("model").value = next;
-    note(`Now using ${next} (${size === "9b" ? "smarter but slower" : "faster"}), loaded in ${((performance.now() - t) / 1000).toFixed(0)}s.`);
-  } catch (err) {
-    note(err.message + ` Staying on ${S.model}.`, true);
-  }
-  busy = false;
-  renderChips();
-  refreshState();
-  pump();
-}
-
-/* ------------------------------------------------------------------ abilities */
-
-let pendingPhoto = null;
-
-function toolGetTime() {
-  const d = new Date();
-  return "It is " + d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + " on " +
-    d.toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" }) + ".";
-}
-
-function toolSetTimer({ minutes = 0, seconds = 0, label = "" } = {}) {
-  const total = (parseFloat(minutes) || 0) * 60 + (parseFloat(seconds) || 0);
-  if (!(total > 0)) return "Error: the timer needs a length greater than zero.";
-  if (total > 24 * 3600) return "Error: timers can be at most 24 hours.";
-  const name = label ? `${label} timer` : "timer";
-  setTimeout(() => {
-    const line = `Your ${name} is done.`;
-    note("⏰ " + line);
-    speaker.say(line);
-  }, total * 1000);
-  const m = Math.floor(total / 60), s = Math.round(total % 60);
-  return `Timer started: ${name}, ${(m ? m + " min " : "") + (s ? s + " sec" : "")}`.trim() +
-    ". It only runs while this page is open.";
-}
-
-const WEATHER = { 0: "clear sky", 1: "mostly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "freezing fog",
-  51: "light drizzle", 53: "drizzle", 55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
-  66: "freezing rain", 67: "heavy freezing rain", 71: "light snow", 73: "snow", 75: "heavy snow", 77: "snow grains",
-  80: "light showers", 81: "showers", 82: "heavy showers", 85: "snow showers", 86: "heavy snow showers",
-  95: "thunderstorm", 96: "thunderstorm with hail", 99: "severe thunderstorm with hail" };
-
-async function toolGetWeather({ place = "" } = {}) {
-  place = (place || S.city || "").trim();
-  if (!place) return "Error: no place given. Ask the user which city they mean.";
-  try {
-    const geo = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + encodeURIComponent(place))).json();
-    if (!geo.results || !geo.results.length) return `Error: could not find a place called ${place}.`;
-    const g = geo.results[0];
-    const w = await (await fetch("https://api.open-meteo.com/v1/forecast" +
-      `?latitude=${g.latitude}&longitude=${g.longitude}` +
-      "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m" +
-      "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code" +
-      "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto&forecast_days=2")).json();
-    const both = (f) => `${Math.round(f)}F (${Math.round((f - 32) * 5 / 9)}C)`;
-    const c = w.current, d = w.daily;
-    const where = [g.name, g.admin1, g.country].filter(Boolean).join(", ");
-    let out = `Weather for ${where}. Now: ${WEATHER[c.weather_code] || "unknown"}, ${both(c.temperature_2m)}, ` +
-      `feels like ${both(c.apparent_temperature)}, wind ${Math.round(c.wind_speed_10m)} mph.`;
-    ["Today", "Tomorrow"].forEach((lbl, i) => {
-      out += ` ${lbl}: ${WEATHER[d.weather_code[i]] || "unknown"}, high ${both(d.temperature_2m_max[i])}, ` +
-        `low ${both(d.temperature_2m_min[i])}, ${d.precipitation_probability_max[i]}% chance of rain or snow.`;
-    });
-    return out;
-  } catch (err) {
-    return `Error: the weather service could not be reached (${err.message}).`;
-  }
-}
-
-/* a small safe calculator: numbers, + - * / % ^, brackets, and a few functions */
-function calc(expr) {
-  let s = String(expr).toLowerCase().replace(/(?<=\d),(?=\d{3}\b)/g, "").replace(/\*\*/g, "^");
-  s = s.replace(/(?<=[\d)])\s*[x×]\s*(?=[\d(])/g, "*");
-  s = s.replace(/(\d+(?:\.\d+)?)\s*%\s*of\s*/g, "($1/100)*");
-  const toks = s.match(/\d+(?:\.\d+)?|[a-z]+|[-+*/%^(),]/g) || [];
-  if (toks.join("") !== s.replace(/\s+/g, "")) throw new Error("only numbers and basic maths are allowed");
-  const FN = { sqrt: Math.sqrt, abs: Math.abs, round: Math.round, sin: Math.sin, cos: Math.cos, tan: Math.tan,
-    log: Math.log, log10: Math.log10, exp: Math.exp, floor: Math.floor, ceil: Math.ceil, min: Math.min, max: Math.max };
-  const CONST = { pi: Math.PI, e: Math.E };
-  let i = 0;
-  const peek = () => toks[i], eat = (t) => { if (toks[i] !== t) throw new Error(`expected ${t}`); i++; };
-  function expr_() { let v = term(); while (peek() === "+" || peek() === "-") { const o = toks[i++]; const r = term(); v = o === "+" ? v + r : v - r; } return v; }
-  function term() { let v = power(); while (["*", "/", "%"].includes(peek())) { const o = toks[i++]; const r = power(); v = o === "*" ? v * r : o === "/" ? v / r : v % r; } return v; }
-  function power() { const b = unary(); if (peek() === "^") { i++; const ex = power(); if (Math.abs(ex) > 200 || Math.abs(b) > 1e6) throw new Error("number too large"); return Math.pow(b, ex); } return b; }
-  function unary() { if (peek() === "-") { i++; return -unary(); } if (peek() === "+") { i++; return unary(); } return atom(); }
-  function atom() {
-    const t = toks[i++];
-    if (t === undefined) throw new Error("unexpected end");
-    if (/^\d/.test(t)) return parseFloat(t);
-    if (t === "(") { const v = expr_(); eat(")"); return v; }
-    if (t in CONST) return CONST[t];
-    if (t in FN) { eat("("); const args = [expr_()]; while (peek() === ",") { i++; args.push(expr_()); } eat(")"); return FN[t](...args); }
-    throw new Error(`don't understand "${t}"`);
-  }
-  const v = expr_();
-  if (i !== toks.length) throw new Error("unexpected extra input");
-  return v;
-}
-
-function toolCalculate({ expression = "" } = {}) {
-  try {
-    let r = calc(expression);
-    if (!Number.isFinite(r)) return `Error: '${expression}' has no finite answer.`;
-    r = Math.round(r * 1e6) / 1e6;
-    return `${expression} = ${r}`;
-  } catch (err) {
-    return `Error: could not work out '${expression}' (${err.message}).`;
-  }
-}
-
-const SITES = { youtube: "https://www.youtube.com", google: "https://www.google.com", gmail: "https://mail.google.com",
-  maps: "https://maps.google.com", wikipedia: "https://www.wikipedia.org", netflix: "https://www.netflix.com",
-  amazon: "https://www.amazon.com", github: "https://github.com" };
-
-function toolOpen({ target = "" } = {}) {
-  target = String(target).trim();
-  const key = target.toLowerCase().replace(/^the\s+/, "").replace(/\s+(app|website|site)$/, "");
-  if (!key) return "Error: nothing to open.";
-  let url, what;
-  if (SITES[key]) { url = SITES[key]; what = url; }
-  else if (/^(https?:\/\/)?[\w-]+(\.[\w-]+)+(\/\S*)?$/i.test(target)) { url = /^https?:/i.test(target) ? target : "https://" + target; what = url; }
-  else { url = "https://www.google.com/search?q=" + encodeURIComponent(target); what = `a web search for '${target}'`; }
-  const w = window.open(url, "_blank");
-  if (!w) {
-    note(`The browser blocked the new tab. Allow pop-ups for this page (icon at the right of the address bar), then ask again. Link: ${url}`, true);
-    return `Error: the browser blocked opening ${what}. Tell the user to allow pop-ups for this page.`;
-  }
-  try { w.opener = null; } catch {}
-  return `Opened ${what} in a new browser tab.` + (what.startsWith("a web search") ? " You cannot see the results." : "");
-}
-
-function toolSavePhoto() {
-  if (!S.video || !camStream) return "Error: the camera is switched off. The user can say 'video on'.";
-  const v = $("video");
-  if (!v.videoWidth) return "Error: no camera picture is available yet.";
-  const c = document.createElement("canvas");
-  c.width = v.videoWidth; c.height = v.videoHeight;
-  c.getContext("2d").drawImage(v, 0, 0);
-  const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 19);
-  const a = document.createElement("a");
-  a.href = c.toDataURL("image/jpeg", 0.92);
-  a.download = `photo_${stamp}.jpg`;
-  document.body.appendChild(a); a.click(); a.remove();
-  return `Photo saved as photo_${stamp}.jpg in the Downloads folder.`;
-}
-
-const tool = (name, description, properties = {}, required = []) =>
-  ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
-
-const TOOL_FUNCS = { get_time: toolGetTime, set_timer: toolSetTimer, get_weather: toolGetWeather,
-  calculate: toolCalculate, open: toolOpen, save_photo: toolSavePhoto };
-
-const TOOL_DEFS = [
-  tool("get_time", "Get the current local time and date."),
-  tool("set_timer", "Start a countdown timer that announces when it finishes.", {
-    minutes: { type: "number", description: "Minutes to count down" },
-    seconds: { type: "number", description: "Extra seconds to count down" },
-    label: { type: "string", description: "What it is for, e.g. 'pasta'" } }),
-  tool("get_weather", "Get the current weather and the forecast for today and tomorrow.", {
-    place: { type: "string", description: "City name. Leave empty for the user's home city." } }),
-  tool("calculate", "Work out arithmetic exactly. Use this for any maths.", {
-    expression: { type: "string", description: "e.g. '240 * 0.185' or 'sqrt(2) * 10'" } }, ["expression"]),
-  tool("open", "Open a website or a web search in a new browser tab. Known sites: " + Object.keys(SITES).join(", ") +
-    ". Anything else opens as a website address or a search.", {
-    target: { type: "string", description: "Site name, website address, or words to search for" } }, ["target"]),
-  tool("save_photo", "Save the current camera picture as a photo file."),
-];
-
-async function runTool(name, args) {
-  const f = TOOL_FUNCS[name];
-  if (!f) return `Error: there is no tool called ${name}.`;
-  try { return String(await f(args || {})); }
-  catch (err) { return `Error: ${name} failed (${err.message}).`; }
-}
-
-/* ------------------------------------------------------------------ answering */
-
-async function answer({ text, image, spoken }) {
-  busy = true;
-  setState("thinking");
-  const userMsg = { role: "user", content: text };
-  if (!S.video) image = null;
-  if (image) userMsg.images = [image];
-  let system = BASE_PROMPT + sensesPrompt(spoken, !!image) + (S.tools ? TOOLS_PROMPT : "");
-  if (S.city) system += ` The user's home city is ${S.city}.`;
-  const messages = [{ role: "system", content: system }, ...history.slice(-2 * HISTORY_TURNS), userMsg];
-
-  const bub = botBubble();
-  bub.body.textContent = "…";
-  let reply = "", firstWord = null, thinkingDots = 0;
-  const started = performance.now();
-  try {
-    for (let round = 0; round < 5; round++) {
-      let content = "", calls = [];
-      for await (const chunk of streamChat(messages)) {
-        const m = chunk.message || {};
-        if (m.tool_calls) calls.push(...m.tool_calls);
-        const piece = m.content || "";
-        if (!piece) {
-          if (m.thinking && !reply && !content) { thinkingDots = (thinkingDots + 1) % 4; bub.body.textContent = "thinking" + ".".repeat(thinkingDots); }
-          continue;
-        }
-        if (firstWord === null) { firstWord = performance.now() - started; bub.body.textContent = ""; }
-        if (!content && reply) bub.add(" ");
-        content += piece;
-        bub.add(piece);
-        speaker.feed(piece);
-      }
-      speaker.flush();
-      reply = (reply + " " + content).trim();
-      if (!calls.length) break;
-
-      const plain = calls.map((c) => ({ function: { name: c.function.name, arguments: c.function.arguments || {} } }));
-      messages.push({ role: "assistant", content, tool_calls: plain });
-      for (const c of plain) {
-        if (bub.body.textContent === "…") bub.body.textContent = "";
-        const result = await runTool(c.function.name, c.function.arguments);
-        bub.tool(`[${c.function.name}: ${result}]`);
-        messages.push({ role: "tool", tool_name: c.function.name, content: result });
-      }
-    }
-    if (!reply && bub.body.textContent === "…") bub.body.textContent = "(no reply)";
-    const total = performance.now() - started;
-    if (firstWord !== null)
-      bub.timing(`first word ${(firstWord / 1000).toFixed(1)}s · rest of reply ${((total - firstWord) / 1000).toFixed(1)}s`);
-    history.push({ role: "user", content: text }, { role: "assistant", content: reply });
-  } catch (err) {
-    speaker.hush();
-    bub.el.remove();
-    note(err.message, true);
-  }
-  setState(speaker.talking() ? "speaking" : "idle");
-  await speaker.wait();        // finish talking before the next question
-  busy = false;
-  refreshState();
-}
-
-async function pump() {
-  if (busy) return;
-  while (questions.length && !busy) {
-    const q = questions.shift();
-    renderQueue();
-    await answer(q);
-  }
-}
-
-function renderQueue() {
-  $("queue").textContent = questions.length
-    ? "Queued next: " + questions.map((q) => `"${q.text}"`).join(", ")
-    : "";
-}
-
-/* ------------------------------------------------------------------ input */
-
-function handleInput(raw, spoken) {
-  const text = raw.trim();
-  if (!text) return;
-
-  const sp = parseSpeed(text, S.speed);
-  if (sp !== null) { meBubble(text, spoken); setSpeed(sp); return; }
-
-  const cmd = parseCommand(text);
-  if (cmd) {
-    meBubble(text, spoken);
-    const [what, val] = cmd;
-    if (what === "hush") { speaker.hush(); questions.length = 0; renderQueue(); note("Stopped."); refreshState(); }
-    else if (what === "model") switchModel(val);
-    else applySetting(what, val);
-    return;
-  }
-
-  const image = grabFrame();   // the picture from the moment you finished
-  meBubble(text, spoken);
-  if (busy || questions.length) note(`Queued: "${text}"`);
-  questions.push({ text, image, spoken });
-  renderQueue();
-  pump();
-}
-
-$("send").onclick = () => { const t = $("text"); handleInput(t.value, false); t.value = ""; t.focus(); };
-$("text").addEventListener("keydown", (e) => { if (e.key === "Enter") $("send").click(); });
-$("speed").addEventListener("input", (e) => setSpeed(parseFloat(e.target.value), false));
-$("speed").addEventListener("change", (e) => setSpeed(parseFloat(e.target.value), true));
-
-/* settings */
-function showSetup() {
-  const box = $("setupBox");
-  if (isLocalPage() || location.protocol === "file:") { box.hidden = true; return; }
-  box.hidden = false;
-  $("setupCmd").value = `setx OLLAMA_ORIGINS "${location.origin}"`;
-}
-$("copyCmd").onclick = async () => {
-  try { await navigator.clipboard.writeText($("setupCmd").value); $("copyCmd").textContent = "Copied"; }
-  catch { $("setupCmd").select(); }
-};
-
-$("settingsBtn").onclick = () => {
-  showSetup();
-  $("city").value = S.city; $("host").value = S.host; $("model").value = S.model;
-  $("headphones").checked = S.headphones;
-  $("settingsOverlay").hidden = false;
-};
-$("settingsDone").onclick = () => {
-  S.city = $("city").value.trim(); store.set("city", S.city);
-  const host = ($("host").value.trim() || "http://localhost:11434").replace(/\/+$/, "");
-  if (host !== S.host) { S.host = host; store.set("host", host); }
-  if ($("headphones").checked !== S.headphones) applySetting("headphones", $("headphones").checked);
-  const name = $("voiceSel").value;
-  if (name) { S.voiceName = name; store.set("voiceName", name); speaker.pickVoice(); }
-  $("settingsOverlay").hidden = true;
-  const wanted = $("model").value;
-  if (wanted !== S.model) switchModel(wanted === MODELS["9b"] ? "9b" : "4b");
-};
-
-/* start */
-speechSynthesis.onvoiceschanged = () => speaker.pickVoice();
-speaker.pickVoice();
-renderChips();
-$("host").value = S.host;
-if (!SR) $("startNote").textContent = "Hands-free listening needs Chrome or Edge. Typing works in any browser.";
-else $("startNote").textContent = "Your browser will ask for the camera and microphone. Speech recognition is done by the browser (Chrome and Edge send the audio to Google or Microsoft); everything else stays on this computer.";
-
-if (location.protocol === "file:") {
-  $("startNote").innerHTML = "<b style='color:var(--warn)'>Opened as a file, so Ollama will refuse it.</b> " +
-    "Use the website, or run <code>start_jarvis.py</code>, which opens Jarvis at a localhost address Ollama accepts.";
-} else if (!isLocalPage()) {
-  $("startNote").textContent += " Jarvis talks to Ollama on the computer you're using right now, so open this site " +
-    "on that computer. First time here? Settings has a one-time setup step.";
-}
-
-$("startBtn").onclick = async () => {
-  $("startOverlay").hidden = true;
-  // a short silent utterance unlocks speech in browsers that need a click first
-  try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch {}
-  started = true;
-  note(`${NAME} is starting: listening on, voice on, speed ${S.speed}x.`);
-  if (S.awake) {
-    if (!awake.supported) { S.awake = false; note("This browser can't keep the screen awake; your normal screen timeout applies."); }
-    else await awake.on();
-  }
-  if (S.video) { if (!(await startCamera())) S.video = false; }
-  renderChips();
-  await warmUp();
-  if (S.voice) listener.start();
-  speaker.say(`${NAME} online.`);
-  refreshState();
-  $("text").focus();
-};
-
-// keep the state label honest while speech plays
-setInterval(refreshState, 400);
+  resize();
+})();
 </script>
 </body>
 </html>

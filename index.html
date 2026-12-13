@@ -71,6 +71,7 @@
     <option value="medium" selected>Med</option>
     <option value="high">High</option>
   </select>
+  <button id="bLefty" title="Left-handed mouse: swaps left and right click for a mouse or trackpad">Left-handed</button>
   <button id="bFull" title="Full screen">⛶</button>
   <button id="bReconnect" title="Reconnect">↻</button>
   <button id="bOut" title="Sign out">Sign out</button>
@@ -405,7 +406,21 @@
     if (!moveQueued) requestAnimationFrame(() => { send({t: 'move', ...moveQueued}); moveQueued = null; });
     moveQueued = p;
   }
-  const btnName = (b) => b === 2 ? 'right' : b === 1 ? 'middle' : 'left';
+  // Left-handed: swap the mouse/trackpad buttons (phone taps are not affected). Remembered per device.
+  let lefty = true;
+  try { lefty = localStorage.getItem('rs_lefty') !== 'off'; } catch (e) {}
+  const paintLefty = () => $('bLefty').classList.toggle('on', lefty);
+  paintLefty();
+  $('bLefty').addEventListener('click', () => {
+    lefty = !lefty;
+    try { localStorage.setItem('rs_lefty', lefty ? 'on' : 'off'); } catch (e) {}
+    paintLefty();
+  });
+  const btnName = (b) => {
+    if (b === 1) return 'middle';
+    const right = b === 2;
+    return right !== lefty ? 'right' : 'left';
+  };
   canvas.addEventListener('mousemove', (e) => queueMove(norm(e.clientX, e.clientY)));
   canvas.addEventListener('mousedown', (e) => { e.preventDefault(); send({t: 'down', b: btnName(e.button), ...norm(e.clientX, e.clientY)}); });
   canvas.addEventListener('mouseup', (e) => { e.preventDefault(); send({t: 'up', b: btnName(e.button), ...norm(e.clientX, e.clientY)}); });

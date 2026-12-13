@@ -91,6 +91,7 @@ or `pip install -r requirements.txt` followed by `python agent.py`.
 | Smooth / Sharp | Picture mode |
 | Low / Med / High | Picture quality. Use Low on slow cell data |
 | 🎮 Game | Game mode (mouse and keyboard only; hold Esc to exit) |
+| 🖱 slider | Mouse sensitivity in Game mode, 0.2× to 3× (double-click the number to reset to 1×) |
 | ↻ | Reconnect |
 
 On a laptop or Chromebook, the mouse, trackpad, scroll wheel and keyboard work normally.

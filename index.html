@@ -27,6 +27,11 @@
     border:1px solid var(--line); background:#22252d; color:var(--text); font:inherit; font-size:14px; }
   #bar button:active { background:var(--accent); }
   #bar button.on { background:var(--accent); border-color:var(--accent); }
+  #sensWrap { flex:none; display:flex; align-items:center; gap:6px; height:36px; padding:0 10px;
+    border:1px solid var(--line); border-radius:8px; background:#22252d; font-size:13px; white-space:nowrap; }
+  #sensWrap[hidden] { display:none; }
+  #sensWrap input { width:110px; accent-color:var(--accent); }
+  #sensVal { min-width:38px; color:var(--dim); font-variant-numeric:tabular-nums; }
   #status { flex:1; min-width:80px; text-align:right; color:var(--dim); font-size:12px; white-space:nowrap; padding-left:6px; }
   #status.ok { color:#4cd38a; }
   #vid { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0; pointer-events:none; }
@@ -72,6 +77,10 @@
     <option value="high">High</option>
   </select>
   <button id="bGame" title="Game mode: captures your mouse and keys for games (hold Esc to exit)">🎮 Game</button>
+  <label id="sensWrap" title="Mouse sensitivity in Game mode">🖱
+    <input id="sens" type="range" min="0.2" max="3" step="0.05" value="1" aria-label="Mouse sensitivity">
+    <span id="sensVal">1.00×</span>
+  </label>
   <button id="bLefty" title="Left-handed mouse: swaps left and right click for a mouse or trackpad">Left-handed</button>
   <button id="bFull" title="Full screen">⛶</button>
   <button id="bReconnect" title="Reconnect">↻</button>
@@ -424,8 +433,26 @@
     const right = b === 2;
     return right !== lefty ? 'right' : 'left';
   };
+  // Mouse sensitivity for Game mode (remembered per device). Fractions carry over so slow moves aren't lost.
+  let sens = 1, accX = 0, accY = 0;
+  try { const v = parseFloat(localStorage.getItem('rs_sens')); if (v >= 0.2 && v <= 3) sens = v; } catch (e) {}
+  const paintSens = () => { $('sens').value = sens; $('sensVal').textContent = sens.toFixed(2) + '×'; };
+  paintSens();
+  $('sens').addEventListener('input', (e) => {
+    sens = parseFloat(e.target.value) || 1;
+    try { localStorage.setItem('rs_sens', String(sens)); } catch (err) {}
+    paintSens();
+  });
+  $('sensVal').addEventListener('dblclick', () => { sens = 1; try { localStorage.setItem('rs_sens', '1'); } catch (e) {} paintSens(); });
+
   canvas.addEventListener('mousemove', (e) => {
-    if (game) { if (e.movementX || e.movementY) send({t: 'rel', dx: e.movementX, dy: e.movementY}); return; }
+    if (game) {
+      accX += e.movementX * sens; accY += e.movementY * sens;
+      const dx = Math.trunc(accX), dy = Math.trunc(accY);
+      accX -= dx; accY -= dy;
+      if (dx || dy) send({t: 'rel', dx, dy});
+      return;
+    }
     queueMove(norm(e.clientX, e.clientY));
   });
   canvas.addEventListener('mousedown', (e) => {
@@ -547,7 +574,7 @@
   // hardware keys, so WASD movement, aiming and shooting work in games.
   const heldKeys = new Set();
   const finePointer = window.matchMedia && matchMedia('(any-pointer: fine)').matches;
-  if (!('requestPointerLock' in canvas) || !finePointer) $('bGame').hidden = true;
+  if (!('requestPointerLock' in canvas) || !finePointer) { $('bGame').hidden = true; $('sensWrap').hidden = true; }
 
   function enterGame() {
     if (!isLive()) { setStatus('Connect to your computer first'); return; }

@@ -5,3 +5,5 @@ mss
 numpy
 pillow
 pyautogui
+soundcard
+pystray; sys_platform == "win32"

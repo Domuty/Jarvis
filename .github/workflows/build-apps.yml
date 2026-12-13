@@ -1,0 +1,97 @@
+# Builds the home-computer program as ready-to-run apps (no Python needed)
+# and publishes them on the repo's Releases page:
+#   https://github.com/Domuty/Jarvis/releases/latest
+name: Build Remote Screen apps
+
+on:
+  push:
+    branches: [main]
+    paths: ["computer/**", ".github/workflows/build-apps.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: RemoteScreen-Windows.exe
+          - os: macos-latest
+            asset: RemoteScreen-Mac.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r computer/requirements.txt pyinstaller
+
+      - name: Install faster Windows screen capture (optional)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: pip install dxcam
+
+      - name: Build
+        run: |
+          EXTRA=""
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            EXTRA="--collect-submodules pystray"
+            python -c "import dxcam" 2>/dev/null && EXTRA="$EXTRA --collect-all dxcam --collect-submodules comtypes"
+          fi
+          pyinstaller --onefile --console --name RemoteScreen --noconfirm \
+            --collect-submodules aiortc --collect-submodules aioice --collect-all av \
+            --collect-submodules pyautogui --collect-data soundcard $EXTRA \
+            computer/agent.py
+
+      - name: Self-test the built app
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then dist/RemoteScreen.exe --self-test; else dist/RemoteScreen --self-test; fi
+
+      - name: Package
+        run: |
+          mkdir out
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp dist/RemoteScreen.exe "out/${{ matrix.asset }}"
+          else
+            (cd dist && ditto -c -k --keepParent RemoteScreen "../out/${{ matrix.asset }}")
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: out/${{ matrix.asset }}
+
+  release:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-${{ github.run_number }}
+          name: Remote Screen app (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          files: out/*
+          body: |
+            Download the file for your computer, run it, and sign in with your Remote Screen login.
+
+            - **Windows:** `RemoteScreen-Windows.exe`. If Windows says it protected your PC, click **More info → Run anyway**.
+            - **Mac (Apple silicon):** `RemoteScreen-Mac.zip`. Unzip it, then right-click **RemoteScreen** → **Open**. If macOS blocks it, go to System Settings → Privacy & Security → **Open Anyway**.

@@ -45,6 +45,7 @@
 <body>
 <canvas id="screen"></canvas>
 <video id="vid" autoplay muted playsinline></video>
+<audio id="aud" autoplay playsinline></audio>
 <div id="msg"></div>
 <div id="bar">
   <button id="bKbd" title="Keyboard">⌨︎</button>
@@ -59,6 +60,8 @@
   <button data-key="ArrowUp">↑</button>
   <button data-key="ArrowDown">↓</button>
   <button data-key="ArrowRight">→</button>
+  <button id="bSound" title="Sound">🔇</button>
+  <select id="monitor" title="Which screen" hidden></select>
   <select id="mode" title="Picture mode">
     <option value="smooth" selected>Smooth</option>
     <option value="sharp">Sharp</option>
@@ -216,15 +219,23 @@
     if (pingsSent >= 3 && Date.now() - lastPong > 7000) {
       setStatus('Computer offline');
       showMsg('Your computer is offline',
-              'Make sure it is on, awake, and running agent.py. This page will connect as soon as it is.', true);
+              'Make sure it is on and Remote Screen is running on it. This page will connect as soon as it is.', true);
     } else if (!lastPong) {
       setStatus('Looking for computer…');
       showMsg('Looking for your computer…', '', true);
     }
   }
 
+  let hostPaused = false;
+  function showPaused() {
+    setStatus('Paused');
+    showMsg('Remote access is paused',
+      'Someone chose "Disconnect everyone" on your computer. Choose "Allow connections" there (tray icon, or type a + Enter) to reconnect.');
+  }
   function onPong(p) {
     lastPong = Date.now();
+    hostPaused = !!p.paused;
+    if (hostPaused) { if (!isLive()) showPaused(); return; }
     if (!isLive() && !connecting) call(p.name);
   }
 
@@ -240,8 +251,8 @@
     if (myGen !== gen) return;
     closePeer();
     connecting = false;
-    setStatus('Reconnecting…');
-    showMsg('Reconnecting…', why || '', true);
+    if (hostPaused) showPaused();
+    else { setStatus('Reconnecting…'); showMsg('Reconnecting…', why || '', true); }
     pingsSent = 0;
     setTimeout(tick, 800);
   }
@@ -267,6 +278,7 @@
 
     pc = new RTCPeerConnection({iceServers});
     // Video slot for Smooth mode. Prefer H.264 (hardware-decoded almost everywhere), then VP8.
+    pc.addTransceiver('audio', {direction: 'recvonly'});
     const tr = pc.addTransceiver('video', {direction: 'recvonly'});
     try {
       const caps = RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video');
@@ -277,8 +289,14 @@
     } catch (e) {}
     pc.ontrack = (e) => {
       if (myGen !== gen) return;
-      vid.srcObject = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]);
-      vid.play().catch(() => {});
+      if (e.track.kind === 'audio') {
+        aud.srcObject = new MediaStream([e.track]);
+        aud.muted = !soundOn;
+        if (soundOn) aud.play().catch(() => {});
+      } else {
+        vid.srcObject = new MediaStream([e.track]);
+        vid.play().catch(() => {});
+      }
     };
     dc = pc.createDataChannel('screen');
     dc.binaryType = 'arraybuffer';
@@ -291,12 +309,15 @@
       showMsg('');
       send({t: 'quality', v: $('quality').value});
       send({t: 'mode', v: mode});
+      if (soundOn) send({t: 'sound', v: true});
     };
     dc.onclose = () => dropped(myGen, 'The connection to your computer closed.');
     dc.onmessage = async (e) => {
       if (typeof e.data === 'string') {
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
         if (m.t === 'frame') frame = {n: m.n, seq: m.seq || 0, parts: []};
+        else if (m.t === 'info') onInfo(m);
+        else if (m.t === 'kicked') { hostPaused = true; showPaused(); }
         return;
       }
       if (!frame) return;
@@ -496,6 +517,44 @@
   }));
   document.querySelector('[data-mod="meta"]').addEventListener('dblclick', () => { clearMods(); send({t: 'key', k: 'Win', m: []}); });
   $('quality').addEventListener('change', (e) => send({t: 'quality', v: e.target.value}));
+  // ---- sound
+  const aud = $('aud');
+  let soundOn = false, soundInfo = {available: true, detail: ''};
+  function paintSound() {
+    $('bSound').textContent = soundOn ? '🔊' : '🔇';
+    $('bSound').classList.toggle('on', soundOn);
+  }
+  $('bSound').addEventListener('click', () => {
+    if (!soundInfo.available) {
+      setStatus('No sound: ' + (soundInfo.detail || 'not available'));
+      setTimeout(() => { if (isLive()) setStatus('Connected', true); }, 4000);
+      return;
+    }
+    soundOn = !soundOn;
+    aud.muted = !soundOn;
+    if (soundOn) aud.play().catch(() => {});
+    send({t: 'sound', v: soundOn});
+    paintSound();
+  });
+
+  // ---- monitors
+  $('monitor').addEventListener('change', (e) => send({t: 'monitor', v: Number(e.target.value)}));
+  function onInfo(m) {
+    soundInfo = m.sound || soundInfo;
+    $('bSound').style.opacity = soundInfo.available ? '' : '0.45';
+    $('bSound').title = soundInfo.available ? 'Sound' : 'Sound unavailable: ' + soundInfo.detail;
+    const sel = $('monitor');
+    sel.innerHTML = '';
+    (m.monitors || []).forEach((label, i) => {
+      const o = document.createElement('option');
+      o.value = i; o.textContent = label.replace(/ ·.*/, '');
+      o.title = label;
+      sel.appendChild(o);
+    });
+    sel.value = String(m.monitor || 0);
+    sel.hidden = (m.monitors || []).length < 2;
+  }
+
   $('mode').addEventListener('change', (e) => {
     mode = e.target.value;
     try { localStorage.setItem('rs_mode', mode); } catch (err) {}

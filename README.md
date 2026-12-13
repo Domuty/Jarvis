@@ -62,6 +62,14 @@ or `pip install -r requirements.txt` followed by `python agent.py`.
   - Mac: install the free [BlackHole](https://existential.audio/blackhole/) driver, then create a Multi-Output
     Device in **Audio MIDI Setup** containing your speakers and BlackHole, and set it as your output.
     The app picks up BlackHole by itself.
+- **Game mode (🎮 Game, on a computer or Chromebook):** captures your mouse and keyboard like a game does.
+  Mouse movement is sent raw, so aiming and turning work. Keys are sent as held-down hardware keys,
+  so holding W moves you, W+D moves diagonally, and Shift/Space/Ctrl work. The picture switches to
+  720p at 60 fps. **Hold Esc** to leave Game mode; a quick Esc press goes to the game.
+  Notes: game controls are for Windows computers. If a game runs "as administrator", run Remote
+  Screen as administrator too, or Windows blocks the input. Expect some delay over the internet,
+  so it's fine for casual play but not ideal for competitive matches. Remote-play tools like this
+  are generally fine with Fortnite's anti-cheat, but that's Epic's call, not something I can guarantee.
 - **Disconnect everyone:**
   - **Windows:** right-click the Remote Screen icon near the clock → **Disconnect everyone**.
     The icon turns red and new connections are blocked until you choose **Allow connections**.
@@ -82,6 +90,7 @@ or `pip install -r requirements.txt` followed by `python agent.py`.
 | Screen menu | Which monitor to show |
 | Smooth / Sharp | Picture mode |
 | Low / Med / High | Picture quality. Use Low on slow cell data |
+| 🎮 Game | Game mode (mouse and keyboard only; hold Esc to exit) |
 | ↻ | Reconnect |
 
 On a laptop or Chromebook, the mouse, trackpad, scroll wheel and keyboard work normally.

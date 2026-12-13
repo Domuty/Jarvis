@@ -71,6 +71,7 @@
     <option value="medium" selected>Med</option>
     <option value="high">High</option>
   </select>
+  <button id="bGame" title="Game mode: captures your mouse and keys for games (hold Esc to exit)">🎮 Game</button>
   <button id="bLefty" title="Left-handed mouse: swaps left and right click for a mouse or trackpad">Left-handed</button>
   <button id="bFull" title="Full screen">⛶</button>
   <button id="bReconnect" title="Reconnect">↻</button>
@@ -118,6 +119,7 @@
   // ================================================================ drawing
   const vid = $('vid');
   let mode = 'smooth', framesDrawn = 0, fps = 0;
+  let game = false;  // Game mode: pointer lock + raw input
   try { if (localStorage.getItem('rs_mode') === 'sharp') mode = 'sharp'; } catch (e) {}
   $('mode').value = mode;
 
@@ -168,7 +170,7 @@
   }
   setInterval(() => {
     fps = framesDrawn; framesDrawn = 0;
-    if (statusEl.className === 'ok') statusEl.textContent = 'Connected · ' + fps + ' fps';
+    if (statusEl.className === 'ok') statusEl.textContent = 'Connected · ' + fps + ' fps' + (game ? ' · Game · hold Esc to exit' : '');
   }, 1000);
 
   // ================================================================ Supabase + WebRTC connection
@@ -250,6 +252,7 @@
 
   function dropped(myGen, why) {
     if (myGen !== gen) return;
+    if (game) exitGame();
     closePeer();
     connecting = false;
     if (hostPaused) showPaused();
@@ -421,16 +424,30 @@
     const right = b === 2;
     return right !== lefty ? 'right' : 'left';
   };
-  canvas.addEventListener('mousemove', (e) => queueMove(norm(e.clientX, e.clientY)));
-  canvas.addEventListener('mousedown', (e) => { e.preventDefault(); send({t: 'down', b: btnName(e.button), ...norm(e.clientX, e.clientY)}); });
-  canvas.addEventListener('mouseup', (e) => { e.preventDefault(); send({t: 'up', b: btnName(e.button), ...norm(e.clientX, e.clientY)}); });
+  canvas.addEventListener('mousemove', (e) => {
+    if (game) { if (e.movementX || e.movementY) send({t: 'rel', dx: e.movementX, dy: e.movementY}); return; }
+    queueMove(norm(e.clientX, e.clientY));
+  });
+  canvas.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    if (game) return send({t: 'gbtn', b: btnName(e.button), down: true});
+    send({t: 'down', b: btnName(e.button), ...norm(e.clientX, e.clientY)});
+  });
+  canvas.addEventListener('mouseup', (e) => {
+    e.preventDefault();
+    if (game) return send({t: 'gbtn', b: btnName(e.button), down: false});
+    send({t: 'up', b: btnName(e.button), ...norm(e.clientX, e.clientY)});
+  });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   let wheelAcc = 0;
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     wheelAcc += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
     const notches = Math.trunc(wheelAcc / 100);
-    if (notches) { wheelAcc -= notches * 100; send({t: 'scroll', dy: -notches, ...norm(e.clientX, e.clientY)}); }
+    if (!notches) return;
+    wheelAcc -= notches * 100;
+    if (game) send({t: 'gwheel', dy: -notches});
+    else send({t: 'scroll', dy: -notches, ...norm(e.clientX, e.clientY)});
   }, {passive: false});
 
   // ================================================================ touch (phones/tablets)
@@ -513,6 +530,7 @@
     }
   });
   window.addEventListener('keydown', (e) => {
+    if (game) return;
     if (document.activeElement === kbd || $('login').style.display !== 'none') return;
     if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
     if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
@@ -523,6 +541,69 @@
     if (e.shiftKey && e.key.length !== 1) m.push('shift');
     send({t: 'key', k: e.key, m});
   });
+
+  // ================================================================ game mode
+  // Locks the mouse to the page (raw movement, like a game does) and sends keys as held
+  // hardware keys, so WASD movement, aiming and shooting work in games.
+  const heldKeys = new Set();
+  const finePointer = window.matchMedia && matchMedia('(any-pointer: fine)').matches;
+  if (!('requestPointerLock' in canvas) || !finePointer) $('bGame').hidden = true;
+
+  function enterGame() {
+    if (!isLive()) { setStatus('Connect to your computer first'); return; }
+    // all three must start inside this click
+    let lock;
+    try { lock = canvas.requestPointerLock({unadjustedMovement: true}); } catch (e) { lock = null; }
+    if (lock && lock.catch) lock.catch(() => { try { canvas.requestPointerLock(); } catch (e) {} });
+    else if (!lock && document.pointerLockElement !== canvas) { try { canvas.requestPointerLock(); } catch (e) {} }
+    const el = document.documentElement;
+    const fs = !document.fullscreenElement && el.requestFullscreen ? el.requestFullscreen() : Promise.resolve();
+    fs.catch(() => {}).then(() => {
+      // in full screen, keyboard lock lets Esc, Ctrl+W, Alt+Tab etc. reach the game
+      if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
+    });
+  }
+  function releaseKeys() {
+    for (const code of heldKeys) send({t: 'gkey', code, down: false});
+    heldKeys.clear();
+    send({t: 'release'});
+  }
+  function exitGame() {
+    if (!game) return;
+    game = false;
+    releaseKeys();
+    send({t: 'game', v: false});
+    $('bGame').classList.remove('on');
+    try { if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock(); } catch (e) {}
+    if (document.pointerLockElement) document.exitPointerLock();
+    if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+  }
+  document.addEventListener('pointerlockchange', () => {
+    if (document.pointerLockElement === canvas) {
+      if (!game) {
+        game = true;
+        send({t: 'game', v: true});
+        $('bGame').classList.add('on');
+      }
+    } else exitGame();
+  });
+  document.addEventListener('pointerlockerror', () => setStatus("Couldn't capture the mouse. Click 🎮 Game again."));
+  $('bGame').addEventListener('click', () => (game ? exitGame() : enterGame()));
+  window.addEventListener('keydown', (e) => {
+    if (!game) return;
+    e.preventDefault();
+    if (e.repeat || !e.code || heldKeys.has(e.code)) return;
+    heldKeys.add(e.code);
+    send({t: 'gkey', code: e.code, down: true});
+  });
+  window.addEventListener('keyup', (e) => {
+    if (!game) return;
+    e.preventDefault();
+    if (!heldKeys.delete(e.code)) return;
+    send({t: 'gkey', code: e.code, down: false});
+  });
+  window.addEventListener('blur', () => { if (game) releaseKeys(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) exitGame(); });
 
   // ================================================================ toolbar
   document.querySelectorAll('[data-key]').forEach((b) => b.addEventListener('click', () => sendKey(b.dataset.key)));

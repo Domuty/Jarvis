@@ -53,7 +53,7 @@ except ImportError as e:
     input("Press Enter to close.")
     sys.exit(1)
 
-VERSION = "3.0"
+VERSION = "3.1"
 APP_NAME = "Remote Screen"
 
 # Your Supabase project. The publishable key is meant to be public.
@@ -79,7 +79,10 @@ CHUNK = 32 * 1024  # data-channel message size for Sharp-mode frame pieces
 # Sharp mode: (max width, JPEG quality, max fps)
 SHARP = {"low": (960, 45, 10), "medium": (1366, 60, 20), "high": (1920, 75, 30)}
 # Smooth mode: (max width, fps, max bitrate in bits/s)
-SMOOTH = {"low": (960, 24, 1_500_000), "medium": (1280, 30, 3_500_000), "high": (1920, 30, 7_000_000)}
+SMOOTH = {"low": (960, 24, 1_500_000), "medium": (1280, 30, 3_500_000), "high": (1920, 30, 7_000_000),
+          "game": (1280, 60, 10_000_000)}  # Game mode: 720p at 60 fps
+SHARP["game"] = SHARP["medium"]
+GAME_EVENTS = {"rel", "gbtn", "gkey", "gwheel", "release"}
 SHARP_IN_FLIGHT = 2
 AUDIO_RATE, AUDIO_FRAME = 48000, 960  # 20 ms of 48 kHz stereo, what Opus wants
 
@@ -387,6 +390,218 @@ SOUND = None  # created in main()
 
 
 # ---------------------------------------------------------------- input
+# ---------------------------------------------------------------- game input
+# Games read raw hardware-style input: relative mouse movement and keys held down by
+# scan code. pyautogui only does absolute moves and quick key taps, so Game mode uses
+# SendInput on Windows (and XTest on Linux) instead.
+
+# Browser KeyboardEvent.code -> (Windows set-1 scan code, extended key?)
+SCANCODES = {
+    "Escape": (0x01, False), "Digit1": (0x02, False), "Digit2": (0x03, False), "Digit3": (0x04, False),
+    "Digit4": (0x05, False), "Digit5": (0x06, False), "Digit6": (0x07, False), "Digit7": (0x08, False),
+    "Digit8": (0x09, False), "Digit9": (0x0A, False), "Digit0": (0x0B, False), "Minus": (0x0C, False),
+    "Equal": (0x0D, False), "Backspace": (0x0E, False), "Tab": (0x0F, False),
+    "KeyQ": (0x10, False), "KeyW": (0x11, False), "KeyE": (0x12, False), "KeyR": (0x13, False),
+    "KeyT": (0x14, False), "KeyY": (0x15, False), "KeyU": (0x16, False), "KeyI": (0x17, False),
+    "KeyO": (0x18, False), "KeyP": (0x19, False), "BracketLeft": (0x1A, False), "BracketRight": (0x1B, False),
+    "Enter": (0x1C, False), "ControlLeft": (0x1D, False),
+    "KeyA": (0x1E, False), "KeyS": (0x1F, False), "KeyD": (0x20, False), "KeyF": (0x21, False),
+    "KeyG": (0x22, False), "KeyH": (0x23, False), "KeyJ": (0x24, False), "KeyK": (0x25, False),
+    "KeyL": (0x26, False), "Semicolon": (0x27, False), "Quote": (0x28, False), "Backquote": (0x29, False),
+    "ShiftLeft": (0x2A, False), "Backslash": (0x2B, False),
+    "KeyZ": (0x2C, False), "KeyX": (0x2D, False), "KeyC": (0x2E, False), "KeyV": (0x2F, False),
+    "KeyB": (0x30, False), "KeyN": (0x31, False), "KeyM": (0x32, False), "Comma": (0x33, False),
+    "Period": (0x34, False), "Slash": (0x35, False), "ShiftRight": (0x36, False),
+    "NumpadMultiply": (0x37, False), "AltLeft": (0x38, False), "Space": (0x39, False), "CapsLock": (0x3A, False),
+    "F1": (0x3B, False), "F2": (0x3C, False), "F3": (0x3D, False), "F4": (0x3E, False), "F5": (0x3F, False),
+    "F6": (0x40, False), "F7": (0x41, False), "F8": (0x42, False), "F9": (0x43, False), "F10": (0x44, False),
+    "NumLock": (0x45, False), "ScrollLock": (0x46, False),
+    "Numpad7": (0x47, False), "Numpad8": (0x48, False), "Numpad9": (0x49, False), "NumpadSubtract": (0x4A, False),
+    "Numpad4": (0x4B, False), "Numpad5": (0x4C, False), "Numpad6": (0x4D, False), "NumpadAdd": (0x4E, False),
+    "Numpad1": (0x4F, False), "Numpad2": (0x50, False), "Numpad3": (0x51, False), "Numpad0": (0x52, False),
+    "NumpadDecimal": (0x53, False), "IntlBackslash": (0x56, False), "F11": (0x57, False), "F12": (0x58, False),
+    "NumpadEnter": (0x1C, True), "ControlRight": (0x1D, True), "NumpadDivide": (0x35, True),
+    "AltRight": (0x38, True), "Home": (0x47, True), "ArrowUp": (0x48, True), "PageUp": (0x49, True),
+    "ArrowLeft": (0x4B, True), "ArrowRight": (0x4D, True), "End": (0x4F, True), "ArrowDown": (0x50, True),
+    "PageDown": (0x51, True), "Insert": (0x52, True), "Delete": (0x53, True),
+    "MetaLeft": (0x5B, True), "MetaRight": (0x5C, True), "ContextMenu": (0x5D, True),
+}
+
+# Browser code -> X11 keysym name (Linux) / pyautogui key name (fallback)
+def _keysym_name(code):
+    if code.startswith("Key"):
+        return code[3:].lower()
+    if code.startswith("Digit"):
+        return code[5:]
+    if code.startswith("Numpad") and code[6:].isdigit():
+        return "KP_" + code[6:]
+    return {
+        "Space": "space", "Enter": "Return", "Escape": "Escape", "Tab": "Tab", "Backspace": "BackSpace",
+        "ShiftLeft": "Shift_L", "ShiftRight": "Shift_R", "ControlLeft": "Control_L", "ControlRight": "Control_R",
+        "AltLeft": "Alt_L", "AltRight": "Alt_R", "MetaLeft": "Super_L", "MetaRight": "Super_R",
+        "CapsLock": "Caps_Lock", "ArrowUp": "Up", "ArrowDown": "Down", "ArrowLeft": "Left", "ArrowRight": "Right",
+        "Minus": "minus", "Equal": "equal", "BracketLeft": "bracketleft", "BracketRight": "bracketright",
+        "Backslash": "backslash", "Semicolon": "semicolon", "Quote": "apostrophe", "Backquote": "grave",
+        "Comma": "comma", "Period": "period", "Slash": "slash", "Home": "Home", "End": "End",
+        "PageUp": "Prior", "PageDown": "Next", "Insert": "Insert", "Delete": "Delete",
+    }.get(code, code if code.startswith("F") and code[1:].isdigit() else None)
+
+
+PYAUTOGUI_KEYS = {"Space": "space", "Enter": "enter", "Escape": "esc", "Tab": "tab", "Backspace": "backspace",
+                  "ShiftLeft": "shiftleft", "ShiftRight": "shiftright", "ControlLeft": "ctrlleft",
+                  "ControlRight": "ctrlright", "AltLeft": "altleft", "AltRight": "altright",
+                  "MetaLeft": "command" if IS_MAC else "winleft", "ArrowUp": "up", "ArrowDown": "down",
+                  "ArrowLeft": "left", "ArrowRight": "right", "CapsLock": "capslock"}
+
+
+class GameInput:
+    """Relative mouse + held keys. Tracks what's held so everything can be released at once."""
+
+    def __init__(self):
+        self.keys = set()
+        self.buttons = set()
+        self.backend = "windows" if IS_WIN else "x11" if sys.platform.startswith("linux") else "basic"
+        if self.backend == "windows":
+            self._init_windows()
+
+    # ---- Windows: SendInput
+    def _init_windows(self):
+        import ctypes
+        # fixed-size types (same layout as the Windows headers: INPUT is 40 bytes on 64-bit)
+        LONG, DWORD, WORD, UINT = ctypes.c_int32, ctypes.c_uint32, ctypes.c_uint16, ctypes.c_uint32
+        ULONG_PTR = ctypes.c_size_t
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", LONG), ("dy", LONG), ("mouseData", DWORD),
+                        ("dwFlags", DWORD), ("time", DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", WORD), ("wScan", WORD), ("dwFlags", DWORD),
+                        ("time", DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", DWORD), ("wParamL", WORD), ("wParamH", WORD)]
+
+        class _U(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", DWORD), ("u", _U)]
+
+        self._ct, self._INPUT, self._U, self._MI, self._KI = ctypes, INPUT, _U, MOUSEINPUT, KEYBDINPUT
+        if hasattr(ctypes, "windll"):
+            self._send = ctypes.windll.user32.SendInput
+            self._send.argtypes = [UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+            self._send.restype = UINT
+
+    def _win_mouse(self, dx=0, dy=0, flags=0, data=0):
+        inp = self._INPUT(type=0, u=self._U(mi=self._MI(dx=dx, dy=dy, mouseData=data & 0xFFFFFFFF,
+                                                        dwFlags=flags, time=0, dwExtraInfo=0)))
+        self._send(1, self._ct.byref(inp), self._ct.sizeof(inp))
+
+    def _win_key(self, code, down):
+        scan, ext = SCANCODES[code]
+        flags = 0x0008 | (0 if down else 0x0002) | (0x0001 if ext else 0)  # SCANCODE | KEYUP | EXTENDED
+        inp = self._INPUT(type=1, u=self._U(ki=self._KI(wVk=0, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)))
+        self._send(1, self._ct.byref(inp), self._ct.sizeof(inp))
+
+    # ---- Linux: XTest (also what the automated tests use)
+    def _x11(self):
+        if not hasattr(self, "_xd"):
+            from Xlib import X, XK, display
+            from Xlib.ext import xtest
+            self._xd, self._X, self._XK, self._xtest = display.Display(), X, XK, xtest
+        return self._xd
+
+    # ---- public
+    def move(self, dx, dy):
+        dx, dy = int(max(-2000, min(2000, dx))), int(max(-2000, min(2000, dy)))
+        if not dx and not dy:
+            return
+        if self.backend == "windows":
+            self._win_mouse(dx, dy, 0x0001)  # MOUSEEVENTF_MOVE (relative)
+        elif self.backend == "x11":
+            d = self._x11()
+            self._xtest.fake_input(d, self._X.MotionNotify, detail=True, x=dx, y=dy)  # detail=True: relative
+            d.sync()
+        else:
+            pyautogui.moveRel(dx, dy)
+
+    def button(self, b, down):
+        if b not in BUTTONS:
+            return
+        (self.buttons.add if down else self.buttons.discard)(b)
+        if self.backend == "windows":
+            flag = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}[b]
+            self._win_mouse(flags=flag[0] if down else flag[1])
+        elif self.backend == "x11":
+            d = self._x11()
+            num = {"left": 1, "middle": 2, "right": 3}[b]
+            self._xtest.fake_input(d, self._X.ButtonPress if down else self._X.ButtonRelease, num)
+            d.sync()
+        else:
+            (pyautogui.mouseDown if down else pyautogui.mouseUp)(button=b)
+
+    def wheel(self, notches):
+        notches = max(-20, min(20, int(notches)))
+        if not notches:
+            return
+        if self.backend == "windows":
+            self._win_mouse(flags=0x0800, data=notches * 120)  # MOUSEEVENTF_WHEEL
+        else:
+            pyautogui.scroll(notches)
+
+    def key(self, code, down):
+        if code in self.keys and down:
+            return  # already held
+        if self.backend == "windows":
+            if code not in SCANCODES:
+                return
+            self._win_key(code, down)
+        elif self.backend == "x11":
+            name = _keysym_name(code)
+            if not name:
+                return
+            d = self._x11()
+            kc = d.keysym_to_keycode(self._XK.string_to_keysym(name))
+            if not kc:
+                return
+            self._xtest.fake_input(d, self._X.KeyPress if down else self._X.KeyRelease, kc)
+            d.sync()
+        else:
+            name = PYAUTOGUI_KEYS.get(code) or _keysym_name(code)
+            if not name or name.lower() not in pyautogui.KEYBOARD_KEYS:
+                return
+            (pyautogui.keyDown if down else pyautogui.keyUp)(name.lower())
+        (self.keys.add if down else self.keys.discard)(code)
+
+    def release_all(self):
+        for code in list(self.keys):
+            self.key(code, False)
+        for b in list(self.buttons):
+            self.button(b, False)
+
+
+GAME = None  # created on first use, in the input thread
+
+
+def handle_game(ev):
+    global GAME
+    if GAME is None:
+        GAME = GameInput()
+    t = ev.get("t")
+    if t == "rel":
+        GAME.move(ev.get("dx", 0), ev.get("dy", 0))
+    elif t == "gbtn":
+        GAME.button(ev.get("b", "left"), bool(ev.get("down")))
+    elif t == "gkey":
+        GAME.key(str(ev.get("code", "")), bool(ev.get("down")))
+    elif t == "gwheel":
+        GAME.wheel(ev.get("dy", 0))
+    elif t == "release":
+        GAME.release_all()
+
+
 def handle(ev, mon):
     """Apply one input event. x/y arrive as 0..1 fractions of the shown monitor."""
     t = ev.get("t")
@@ -789,7 +1004,10 @@ class Host:
             while True:
                 ev = await inputs.get()
                 try:
-                    await asyncio.to_thread(handle, ev, session.geometry)
+                    if ev.get("t") in GAME_EVENTS:
+                        await asyncio.to_thread(handle_game, ev)
+                    else:
+                        await asyncio.to_thread(handle, ev, session.geometry)
                 except Exception as e:
                     log(f"Input error: {e}")
 
@@ -834,6 +1052,16 @@ class Host:
                 if 0 <= i < len(GRABBER.monitors):
                     session.monitor = i
                     log(f"Showing {GRABBER.monitors[i]['label']}")
+            elif t == "game":
+                on = bool(ev.get("v"))
+                if on and session.quality != "game":
+                    session.saved = (session.mode, session.quality)
+                    session.mode, session.quality = "smooth", "game"
+                elif not on and session.quality == "game":
+                    session.mode, session.quality = getattr(session, "saved", ("smooth", "medium"))
+                    inputs.put_nowait({"t": "release"})
+                session.apply()
+                log("Game mode " + ("on: raw mouse + held keys, 60 fps" if on else "off"))
             elif t == "sound":
                 session.set_sound(ev.get("v"))
                 log("Sound " + ("on" if session.sound else "off"))
@@ -844,6 +1072,8 @@ class Host:
         def on_close():
             log("Viewer disconnected.")
             session.end()
+            if GAME is not None:
+                asyncio.ensure_future(asyncio.to_thread(handle_game, {"t": "release"}))  # no stuck keys
             for t in tasks:
                 t.cancel()
 

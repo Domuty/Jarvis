@@ -64,10 +64,21 @@ Open your Vercel site, sign in, and your screen appears.
 | ⌨︎ | Phone keyboard |
 | Ctrl / Alt / Win⌘, then a key | Shortcuts (e.g. Ctrl, then C) |
 | Double-tap Win/⌘ | Windows key |
+| Smooth / Sharp | Picture mode (see below) |
 | Low / Med / High | Picture quality. Use Low on slow cell data |
 | ↻ | Reconnect |
 
-On a laptop, the mouse, scroll wheel and keyboard work normally.
+On a laptop or Chromebook, the mouse, trackpad, scroll wheel and keyboard work normally.
+
+### Picture modes
+
+- **Smooth** (default): real video, up to 30 fps. It adapts to your connection and uses
+  less data. Text can look a little soft while things move.
+- **Sharp:** crisp still images, best for reading small text. Up to 20 fps on Med and 30 on High.
+
+The status in the bottom-right corner shows the live frame rate. On Windows, the start script also
+installs `dxcam`, a much faster screen grabber. The program window says which one it's using
+when you connect.
 
 ## Troubleshooting
 

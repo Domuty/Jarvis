@@ -6,15 +6,20 @@ It signs in to your Supabase project, waits for your website to call,
 then streams this screen straight to your phone/browser (peer-to-peer
 WebRTC) and applies the mouse and keyboard input it gets back.
 
+Two picture modes, picked on the website:
+    Smooth - real video (H.264/VP8), up to 30 fps, adapts to the connection.
+    Sharp  - crisp still images, best for reading small text.
+
 SETUP:
-    pip install aiohttp aiortc mss pillow pyautogui
-    Fill in config.json (same folder), then:
-    python agent.py
+    pip install -r requirements.txt      (Windows also: pip install dxcam  - faster capture)
+    python agent.py                       (asks for your login the first time)
 
 macOS: allow your Terminal (or Cursor) under System Settings > Privacy & Security >
        Screen Recording AND Accessibility, then restart it.
 """
 import asyncio
+import concurrent.futures
+import fractions
 import io
 import itertools
 import json
@@ -31,12 +36,15 @@ sys.modules.setdefault("mouseinfo", types.ModuleType("mouseinfo"))
 try:
     import aiohttp
     import mss
+    import numpy as np
     import pyautogui
-    from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
+    from aiortc import (RTCConfiguration, RTCIceServer, RTCPeerConnection,
+                        RTCSessionDescription, VideoStreamTrack)
+    from av import VideoFrame
     from PIL import Image
 except ImportError as e:
     print(f"Missing package: {e.name}")
-    print("Run:  pip install aiohttp aiortc mss pillow pyautogui")
+    print("Run:  pip install -r requirements.txt")
     sys.exit(1)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,7 +58,11 @@ IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform.startswith("win")
 CHUNK = 32 * 1024  # data-channel message size for frame pieces
 
-QUALITY = {"low": (960, 45, 8), "medium": (1366, 60, 12), "high": (1920, 75, 15)}
+# Sharp mode: (max width, JPEG quality, max fps)
+SHARP = {"low": (960, 45, 10), "medium": (1366, 60, 20), "high": (1920, 75, 30)}
+# Smooth mode: (max width, fps, max bitrate in bits/s)
+SMOOTH = {"low": (960, 24, 1_500_000), "medium": (1280, 30, 3_500_000), "high": (1920, 30, 7_000_000)}
+SHARP_IN_FLIGHT = 2  # frames allowed on the way before waiting for the viewer
 KEYMAP = {
     "Enter": "enter", "Backspace": "backspace", "Tab": "tab", "Escape": "esc",
     "ArrowUp": "up", "ArrowDown": "down", "ArrowLeft": "left", "ArrowRight": "right",
@@ -94,15 +106,88 @@ def load_config():
 
 
 # ---------------------------------------------------------------- screen + input
-def grab(max_w, quality):
-    with _MSS() as sct:
-        shot = sct.grab(sct.monitors[1])
-    img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-    if img.width > max_w:
-        img = img.resize((max_w, round(img.height * max_w / img.width)), Image.BILINEAR)
+class Grabber:
+    """Screen capture. Uses dxcam (DirectX, much faster) on Windows when installed,
+    otherwise mss. Always called from the single CAPTURE thread below."""
+
+    def __init__(self):
+        self.dx = None
+        self.sct = None
+        self.name = "mss"
+
+    def _init(self):
+        if self.dx is None and self.sct is None:
+            if IS_WIN:
+                try:
+                    import dxcam
+                    self.dx = dxcam.create(output_color="BGRA", processor_backend="numpy")
+                    if self.dx.grab(new_frame_only=False) is None:
+                        raise RuntimeError("no frame")
+                    self.name = "dxcam (fast)"
+                except Exception:
+                    self.dx = None
+            if self.dx is None:
+                self.sct = _MSS()
+
+    def grab(self):
+        """Return the primary screen as a BGRA numpy array (height, width, 4)."""
+        self._init()
+        if self.dx is not None:
+            try:
+                frame = self.dx.grab(new_frame_only=False)
+                if frame is not None:
+                    return np.ascontiguousarray(frame)
+            except Exception:
+                self.dx = None
+                self.sct = _MSS()
+                self.name = "mss"
+        shot = self.sct.grab(self.sct.monitors[1])
+        return np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+
+
+GRABBER = Grabber()
+CAPTURE = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="capture")
+ENCODE = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="encode")
+
+
+def fit(w, h, max_w):
+    """Scale (w, h) down to max_w wide, keeping even numbers for video."""
+    if w > max_w:
+        h = h * max_w / w
+        w = max_w
+    return int(w) // 2 * 2, int(h) // 2 * 2
+
+
+def jpeg_from(arr, max_w, quality):
+    h, w = arr.shape[:2]
+    img = Image.frombuffer("RGBA", (w, h), arr, "raw", "BGRA", 0, 1).convert("RGB")
+    tw, th = fit(w, h, max_w)
+    if (tw, th) != (w, h):
+        img = img.resize((tw, th), Image.BILINEAR)
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=quality)
     return buf.getvalue()
+
+
+def video_frame_from(arr, max_w):
+    h, w = arr.shape[:2]
+    tw, th = fit(w, h, max_w)
+    frame = VideoFrame.from_ndarray(arr, format="bgra")
+    return frame.reformat(width=tw, height=th, format="yuv420p")
+
+
+def set_max_bitrate(bps):
+    """aiortc caps video bitrate low by default (1.5-3 Mbps); raise it for screens."""
+    for name in ("aiortc.codecs.vpx", "aiortc.codecs.h264"):
+        try:
+            mod = __import__(name, fromlist=["x"])
+            mod.MAX_BITRATE = bps
+            mod.DEFAULT_BITRATE = min(bps, 2_000_000)
+        except Exception:
+            pass
+
+
+set_max_bitrate(SMOOTH["medium"][2])
 
 
 def handle(ev):
@@ -262,6 +347,54 @@ class Channel:
 
 
 # ---------------------------------------------------------------- WebRTC host
+class Session:
+    """Settings for one connected viewer, changed live from the website."""
+
+    def __init__(self):
+        self.mode = "smooth"
+        self.quality = "medium"
+        self.smooth_on = asyncio.Event()
+        self.sharp_on = asyncio.Event()
+        self.apply()
+
+    def apply(self):
+        self.sharp_w, self.sharp_q, self.sharp_fps = SHARP[self.quality]
+        self.video_w, self.video_fps, bitrate = SMOOTH[self.quality]
+        set_max_bitrate(bitrate)
+        (self.smooth_on.set if self.mode == "smooth" else self.smooth_on.clear)()
+        (self.sharp_on.set if self.mode == "sharp" else self.sharp_on.clear)()
+
+
+class ScreenTrack(VideoStreamTrack):
+    """Video track that feeds the screen to the WebRTC encoder (Smooth mode)."""
+
+    def __init__(self, session):
+        super().__init__()
+        self.session = session
+        self.t0 = None
+        self.due = None
+
+    async def recv(self):
+        s = self.session
+        loop = asyncio.get_running_loop()
+        if not s.smooth_on.is_set():
+            self.due = None
+            await s.smooth_on.wait()
+        now = loop.time()
+        if self.due is None or self.due < now - 0.2:
+            self.due = now
+        else:
+            await asyncio.sleep(max(0.0, self.due - now))
+        self.due += 1 / s.video_fps
+        arr = await loop.run_in_executor(CAPTURE, GRABBER.grab)
+        frame = await loop.run_in_executor(ENCODE, video_frame_from, arr, s.video_w)
+        if self.t0 is None:
+            self.t0 = loop.time()
+        frame.pts = int((loop.time() - self.t0) * 90000)
+        frame.time_base = fractions.Fraction(1, 90000)
+        return frame
+
+
 class Host:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -286,15 +419,16 @@ class Host:
         await self.close()
         self.sid = p.get("sid")
         servers = []
-        for s in self.cfg["ice_servers"]:
-            servers.append(RTCIceServer(urls=s["urls"], username=s.get("username"),
-                                        credential=s.get("credential")))
+        for srv in self.cfg["ice_servers"]:
+            servers.append(RTCIceServer(urls=srv["urls"], username=srv.get("username"),
+                                        credential=srv.get("credential")))
         pc = RTCPeerConnection(RTCConfiguration(iceServers=servers))
         self.pc = pc
+        session = Session()
 
         @pc.on("datachannel")
         def on_datachannel(dc):
-            self.serve(dc)
+            self.serve(dc, session)
 
         @pc.on("connectionstatechange")
         async def on_state():
@@ -303,6 +437,11 @@ class Host:
                 await self.close()
 
         await pc.setRemoteDescription(RTCSessionDescription(sdp=p["sdp"], type=p.get("type", "offer")))
+        if any(t.kind == "video" for t in pc.getTransceivers()):
+            pc.addTrack(ScreenTrack(session))  # fills the viewer's video slot
+        else:
+            session.mode = "sharp"  # older website without video support
+            session.apply()
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)  # aiortc gathers all ICE candidates here
         await self.channel.broadcast("answer", {
@@ -310,31 +449,42 @@ class Host:
         })
         log("Viewer is connecting…")
 
-    def serve(self, dc):
-        settings = {"w": 1366, "q": 60, "fps": 12}
-        ack = asyncio.Event()
-        ack.set()
+    def serve(self, dc, session):
         inputs = asyncio.Queue()
+        credits = {"n": SHARP_IN_FLIGHT}
+        credit_back = asyncio.Event()
 
-        async def sender():
+        async def sharp_sender():
             loop = asyncio.get_running_loop()
             while dc.readyState == "connecting":
                 await asyncio.sleep(0.05)
+            seq = 0
             while dc.readyState == "open":
-                try:
-                    await asyncio.wait_for(ack.wait(), timeout=3)
-                except asyncio.TimeoutError:
-                    pass
-                ack.clear()
+                if not session.sharp_on.is_set():
+                    await session.sharp_on.wait()
+                    credits["n"] = SHARP_IN_FLIGHT
+                # don't run ahead of the viewer: at most SHARP_IN_FLIGHT frames unacknowledged
+                while credits["n"] <= 0:
+                    credit_back.clear()
+                    try:
+                        await asyncio.wait_for(credit_back.wait(), timeout=3)
+                    except asyncio.TimeoutError:
+                        credits["n"] = SHARP_IN_FLIGHT
+                credits["n"] -= 1
                 start = loop.time()
-                frame = await asyncio.to_thread(grab, settings["w"], settings["q"])
+                arr = await loop.run_in_executor(CAPTURE, GRABBER.grab)
+                jpg = await loop.run_in_executor(ENCODE, jpeg_from, arr, session.sharp_w, session.sharp_q)
                 if dc.readyState != "open":
                     break
-                n = math.ceil(len(frame) / CHUNK)
-                dc.send(json.dumps({"t": "frame", "n": n, "size": len(frame)}))
+                if not session.sharp_on.is_set():
+                    credits["n"] += 1
+                    continue
+                seq += 1
+                n = math.ceil(len(jpg) / CHUNK)
+                dc.send(json.dumps({"t": "frame", "n": n, "seq": seq}))
                 for i in range(n):
-                    dc.send(frame[i * CHUNK:(i + 1) * CHUNK])
-                await asyncio.sleep(max(0.0, 1 / settings["fps"] - (loop.time() - start)))
+                    dc.send(jpg[i * CHUNK:(i + 1) * CHUNK])
+                await asyncio.sleep(max(0.0, 1 / session.sharp_fps - (loop.time() - start)))
 
         async def input_worker():
             while True:
@@ -344,11 +494,11 @@ class Host:
                 except Exception as e:
                     log(f"Input error: {e}")
 
-        tasks = [asyncio.ensure_future(sender()), asyncio.ensure_future(input_worker())]
+        tasks = [asyncio.ensure_future(sharp_sender()), asyncio.ensure_future(input_worker())]
 
         @dc.on("open")
         def on_open():
-            log("Viewer connected. Streaming screen.")
+            log(f"Viewer connected. Capture: {GRABBER.name}.")
 
         @dc.on("message")
         def on_message(m):
@@ -360,15 +510,23 @@ class Host:
                 return
             t = ev.get("t")
             if t == "ack":
-                ack.set()
-            elif t == "quality" and ev.get("v") in QUALITY:
-                settings["w"], settings["q"], settings["fps"] = QUALITY[ev["v"]]
+                credits["n"] = min(SHARP_IN_FLIGHT, credits["n"] + 1)
+                credit_back.set()
+            elif t == "quality" and ev.get("v") in SHARP:
+                session.quality = ev["v"]
+                session.apply()
+            elif t == "mode" and ev.get("v") in ("smooth", "sharp"):
+                if session.mode != ev["v"]:
+                    log(f"Picture mode: {ev['v']}")
+                session.mode = ev["v"]
+                session.apply()
             elif inputs.qsize() < 500:
                 inputs.put_nowait(ev)
 
         @dc.on("close")
         def on_close():
             log("Viewer disconnected.")
+            session.smooth_on.clear()
             for t in tasks:
                 t.cancel()
 

@@ -29,6 +29,7 @@
   #bar button.on { background:var(--accent); border-color:var(--accent); }
   #status { flex:1; min-width:80px; text-align:right; color:var(--dim); font-size:12px; white-space:nowrap; padding-left:6px; }
   #status.ok { color:#4cd38a; }
+  #vid { position:fixed; left:0; top:0; width:2px; height:2px; opacity:0; pointer-events:none; }
   #kbd { position:fixed; left:-1000px; top:0; opacity:0; width:10px; height:10px; }
   #login { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background:var(--bg); z-index:10; }
   #login form { width:min(320px,88vw); display:flex; flex-direction:column; gap:12px; }
@@ -43,6 +44,7 @@
 </head>
 <body>
 <canvas id="screen"></canvas>
+<video id="vid" autoplay muted playsinline></video>
 <div id="msg"></div>
 <div id="bar">
   <button id="bKbd" title="Keyboard">⌨︎</button>
@@ -57,6 +59,10 @@
   <button data-key="ArrowUp">↑</button>
   <button data-key="ArrowDown">↓</button>
   <button data-key="ArrowRight">→</button>
+  <select id="mode" title="Picture mode">
+    <option value="smooth" selected>Smooth</option>
+    <option value="sharp">Sharp</option>
+  </select>
   <select id="quality" title="Quality">
     <option value="low">Low</option>
     <option value="medium" selected>Med</option>
@@ -106,19 +112,27 @@
   }
 
   // ================================================================ drawing
+  const vid = $('vid');
+  let mode = 'smooth', framesDrawn = 0, fps = 0;
+  try { if (localStorage.getItem('rs_mode') === 'sharp') mode = 'sharp'; } catch (e) {}
+  $('mode').value = mode;
+
   function resize() {
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(canvas.clientWidth * dpr);
     canvas.height = Math.round(canvas.clientHeight * dpr);
-    if (lastBitmap) draw(lastBitmap);
+    if (mode === 'sharp' && lastBitmap) draw(lastBitmap);
   }
-  function draw(bmp) {
+  function draw(src, sw, sh) {
+    sw = sw || src.width; sh = sh || src.height;
+    if (!sw || !sh) return;
     const cw = canvas.width, ch = canvas.height;
-    const s = Math.min(cw / bmp.width, ch / bmp.height);
-    const w = bmp.width * s, h = bmp.height * s, x = (cw - w) / 2, y = (ch - h) / 2;
+    const s = Math.min(cw / sw, ch / sh);
+    const w = sw * s, h = sh * s, x = (cw - w) / 2, y = (ch - h) / 2;
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cw, ch);
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(bmp, x, y, w, h);
+    ctx.drawImage(src, x, y, w, h);
+    framesDrawn++;
     const dpr = window.devicePixelRatio || 1;
     rect = {x: x / dpr, y: y / dpr, w: w / dpr, h: h / dpr};
   }
@@ -133,6 +147,26 @@
     return {x: (cx - b.left - rect.x) / rect.w, y: (cy - b.top - rect.y) / rect.h};
   }
 
+  // Smooth mode: copy each new video frame onto the canvas (same canvas as Sharp mode,
+  // so taps and clicks map the same way in both).
+  function drawVideo() {
+    if (mode === 'smooth' && vid.readyState >= 2 && vid.videoWidth) draw(vid, vid.videoWidth, vid.videoHeight);
+  }
+  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+    const onFrame = () => { drawVideo(); vid.requestVideoFrameCallback(onFrame); };
+    vid.requestVideoFrameCallback(onFrame);
+  } else {
+    let lastT = -1;
+    (function loop() {
+      if (vid.currentTime !== lastT) { lastT = vid.currentTime; drawVideo(); }
+      requestAnimationFrame(loop);
+    })();
+  }
+  setInterval(() => {
+    fps = framesDrawn; framesDrawn = 0;
+    if (statusEl.className === 'ok') statusEl.textContent = 'Connected · ' + fps + ' fps';
+  }, 1000);
+
   // ================================================================ Supabase + WebRTC connection
   if (!cfg.supabaseUrl || /YOUR/i.test(cfg.supabaseUrl + cfg.supabaseKey) || !window.supabase) {
     showLogin(!window.supabase ? 'Could not load Supabase. Check your internet connection.'
@@ -145,7 +179,8 @@
 
   let channel = null, pc = null, dc = null, sid = null, gen = 0;
   let connecting = false, lastPong = 0, pingsSent = 0, tickTimer = null, answerTimer = null;
-  let frame = null;  // {n, parts}
+  let frame = null;  // {n, seq, parts}
+  let lastSeq = 0;
 
   function send(obj) { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(obj)); }
   const isLive = () => dc && dc.readyState === 'open';
@@ -225,11 +260,26 @@
     closePeer();
     const myGen = gen;
     connecting = true;
+    lastSeq = 0;
     sid = newId();
     setStatus('Connecting…');
     showMsg('Connecting to ' + (hostName || 'your computer') + '…', '', true);
 
     pc = new RTCPeerConnection({iceServers});
+    // Video slot for Smooth mode. Prefer H.264 (hardware-decoded almost everywhere), then VP8.
+    const tr = pc.addTransceiver('video', {direction: 'recvonly'});
+    try {
+      const caps = RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video');
+      if (caps && tr.setCodecPreferences) {
+        const rank = (c) => /h264/i.test(c.mimeType) ? 0 : /vp8/i.test(c.mimeType) ? 1 : 2;
+        tr.setCodecPreferences([...caps.codecs].sort((a, b) => rank(a) - rank(b)));
+      }
+    } catch (e) {}
+    pc.ontrack = (e) => {
+      if (myGen !== gen) return;
+      vid.srcObject = e.streams && e.streams[0] ? e.streams[0] : new MediaStream([e.track]);
+      vid.play().catch(() => {});
+    };
     dc = pc.createDataChannel('screen');
     dc.binaryType = 'arraybuffer';
 
@@ -240,24 +290,30 @@
       setStatus('Connected', true);
       showMsg('');
       send({t: 'quality', v: $('quality').value});
+      send({t: 'mode', v: mode});
     };
     dc.onclose = () => dropped(myGen, 'The connection to your computer closed.');
     dc.onmessage = async (e) => {
       if (typeof e.data === 'string') {
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
-        if (m.t === 'frame') frame = {n: m.n, parts: []};
+        if (m.t === 'frame') frame = {n: m.n, seq: m.seq || 0, parts: []};
         return;
       }
       if (!frame) return;
       frame.parts.push(e.data);
       if (frame.parts.length < frame.n) return;
       const blob = new Blob(frame.parts, {type: 'image/jpeg'});
+      const seq = frame.seq;
       frame = null;
       try {
         const bmp = await createImageBitmap(blob);
-        if (myGen !== gen) { bmp.close && bmp.close(); return; }
-        if (lastBitmap && lastBitmap.close) lastBitmap.close();
-        lastBitmap = bmp; draw(bmp);
+        // with two frames in flight, an older one can finish decoding last: drop it
+        if (myGen !== gen || seq < lastSeq || mode !== 'sharp') { bmp.close && bmp.close(); }
+        else {
+          lastSeq = seq;
+          if (lastBitmap && lastBitmap.close) lastBitmap.close();
+          lastBitmap = bmp; draw(bmp);
+        }
       } catch (err) {}
       send({t: 'ack'});
     };
@@ -440,6 +496,12 @@
   }));
   document.querySelector('[data-mod="meta"]').addEventListener('dblclick', () => { clearMods(); send({t: 'key', k: 'Win', m: []}); });
   $('quality').addEventListener('change', (e) => send({t: 'quality', v: e.target.value}));
+  $('mode').addEventListener('change', (e) => {
+    mode = e.target.value;
+    try { localStorage.setItem('rs_mode', mode); } catch (err) {}
+    lastSeq = 0;
+    send({t: 'mode', v: mode});
+  });
   $('bFull').addEventListener('click', () => {
     const el = document.documentElement;
     if (!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen().catch(() => {});

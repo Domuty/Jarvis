@@ -63,6 +63,7 @@ jobs:
 
       - name: Build
         run: |
+          echo "BUILD = ${{ github.run_number }}" > computer/build_info.py   # lets the app know which build it is
           EXTRA=""
           if [ "$RUNNER_OS" = "Windows" ]; then
             EXTRA="--collect-submodules pystray --hidden-import vgamepad --hidden-import vgamepad.win.virtual_gamepad"
@@ -72,7 +73,7 @@ jobs:
           pyinstaller --onefile --console --name RemoteScreen --noconfirm \
             --collect-submodules aiortc --collect-submodules aioice --collect-all av \
             --collect-submodules pyautogui --collect-data soundcard $EXTRA \
-            --paths computer computer/agent.py
+            --hidden-import build_info --paths computer computer/agent.py
 
       - name: Self-test the built app
         run: |

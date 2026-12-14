@@ -80,6 +80,10 @@ or `pip install -r requirements.txt` followed by `python agent.py`.
   processor (NVIDIA, AMD or Intel), for less delay and a steadier 60 fps. If the PC has no supported
   graphics card it uses the processor automatically. Hover over or long-press ⚡ GPU to see which one is in use.
   Turn it off if the picture ever looks wrong.
+- **Automatic updates** (app builds only): checks this repo's Releases when it starts and every 6 hours.
+  New builds download in the background, are tested, and install with a quick restart only while
+  nobody is connected. Check now from the tray icon (**Check for updates**) or type `u` + Enter.
+  The repo must be public for this to work. To turn it off, add `"auto_update": false` to the app's config.json.
 - **Disconnect everyone:**
   - **Windows:** right-click the Remote Screen icon near the clock → **Disconnect everyone**.
     The icon turns red and new connections are blocked until you choose **Allow connections**.

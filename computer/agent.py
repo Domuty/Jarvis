@@ -53,7 +53,7 @@ except ImportError as e:
     input("Press Enter to close.")
     sys.exit(1)
 
-VERSION = "3.2"
+VERSION = "3.3"
 APP_NAME = "Remote Screen"
 
 # Your Supabase project. The publishable key is meant to be public.
@@ -135,7 +135,7 @@ def load_config():
 
 def save_login(cfg):
     stored = {"email": cfg["email"], "password": cfg["password"]}
-    for k in ("supabase_url", "supabase_key", "ice_servers", "audio_device"):
+    for k in ("supabase_url", "supabase_key", "ice_servers", "audio_device", "auto_update"):
         if k in cfg and cfg[k] != DEFAULTS.get(k):
             stored[k] = cfg[k]
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
@@ -1293,6 +1293,183 @@ class Host:
                 t.cancel()
 
 
+# ---------------------------------------------------------------- automatic updates
+# The app checks the repo's latest GitHub release. When a newer build is out it downloads it,
+# checks the new copy runs (its --self-test), swaps it in and restarts, but only while nobody is
+# connected. Turn off with "auto_update": false in config.json or the --no-update flag.
+try:
+    from build_info import BUILD  # written by the GitHub build; 0 when running from source
+except Exception:
+    BUILD = 0
+
+UPDATE_URL = os.environ.get("RS_UPDATE_URL", "https://api.github.com/repos/Domuty/Jarvis/releases/latest")
+UPDATE_ASSET = {"win": "RemoteScreen-Windows.exe", "mac": "RemoteScreen-Mac.zip", "linux": "RemoteScreen-Linux"}[
+    "win" if IS_WIN else "mac" if IS_MAC else "linux"]
+UPDATE_EVERY = 6 * 3600
+
+
+class Updater:
+    def __init__(self, http, host, cfg):
+        self.http, self.host = http, host
+        self.enabled = FROZEN and cfg.get("auto_update", True) and "--no-update" not in sys.argv
+        self.exe = os.path.abspath(sys.executable)
+        self.ready = None  # path of a downloaded, tested new build waiting to be swapped in
+        self.ready_build = 0
+        self.busy = False
+        self.restart_args = None
+
+    async def check(self, manual=False):
+        """Look for a newer build; download and test it. Returns a short status string."""
+        if not FROZEN:
+            msg = "Running from source: update with  git pull  (automatic updates are for the app builds)."
+            if manual:
+                log(msg)
+            return msg
+        if self.busy:
+            return "already checking"
+        self.busy = True
+        try:
+            async with self.http.get(UPDATE_URL, headers={"Accept": "application/vnd.github+json",
+                                                          "User-Agent": f"RemoteScreen/{VERSION}"},
+                                     timeout=aiohttp.ClientTimeout(total=30)) as r:
+                if r.status == 404:
+                    raise RuntimeError("no public releases found (is the GitHub repo public?)")
+                r.raise_for_status()
+                rel = await r.json(content_type=None)
+            tag = str(rel.get("tag_name", ""))
+            latest = int(tag.rsplit("-", 1)[-1]) if tag.rsplit("-", 1)[-1].isdigit() else 0
+            asset = next((a for a in rel.get("assets", []) if a.get("name") == UPDATE_ASSET), None)
+            if latest <= BUILD or not asset:
+                if manual:
+                    log(f"Remote Screen is up to date (build {BUILD}).")
+                return "up to date"
+            if self.ready and self.ready_build >= latest:
+                return "update ready"
+            log(f"Downloading update: build {latest} (you have build {BUILD})…")
+            new = await self._download(asset)
+            log("Testing the update…")
+            if not await self._self_test(new):
+                os.remove(new)
+                raise RuntimeError("the new build didn't pass its self-test; keeping this one")
+            self.ready, self.ready_build = new, latest
+            log(f"Update to build {latest} is ready. It installs the next time nobody is connected.")
+            return "update ready"
+        except Exception as e:
+            if manual or str(e) != getattr(self, "last_error", None):
+                log(f"Couldn't check for updates: {e}")
+            self.last_error = str(e)
+            return f"error: {e}"
+        finally:
+            self.busy = False
+
+    async def _download(self, asset):
+        folder = os.path.dirname(self.exe)
+        part = os.path.join(folder, ".RemoteScreen-update.part")
+        async with self.http.get(asset["browser_download_url"], headers={"User-Agent": f"RemoteScreen/{VERSION}"},
+                                 timeout=aiohttp.ClientTimeout(total=1800)) as r:
+            r.raise_for_status()
+            total, got, shown = int(asset.get("size") or r.content_length or 0), 0, -1
+            with open(part, "wb") as f:
+                async for chunk in r.content.iter_chunked(1 << 20):
+                    f.write(chunk)
+                    got += len(chunk)
+                    pct = got * 100 // total if total else -1
+                    if pct >= 0 and pct // 25 != shown:
+                        shown = pct // 25
+                        log(f"  {pct}%")
+        if total and got != total:
+            raise RuntimeError(f"download incomplete ({got} of {total} bytes)")
+        if UPDATE_ASSET.endswith(".zip"):
+            import zipfile
+            out = os.path.join(folder, ".RemoteScreen-update")
+            with zipfile.ZipFile(part) as z:
+                name = next(n for n in z.namelist() if n.rstrip("/").endswith("RemoteScreen"))
+                with z.open(name) as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            os.remove(part)
+            part = out
+        else:
+            final = os.path.join(folder, ".RemoteScreen-update" + (".exe" if IS_WIN else ""))
+            os.replace(part, final)
+            part = final
+        if not IS_WIN:
+            os.chmod(part, 0o755)
+        return part
+
+    async def _self_test(self, path):
+        def run():
+            flags = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW
+            try:
+                out = subprocess.run([path, "--self-test"], capture_output=True, text=True, timeout=180,
+                                     creationflags=flags, stdin=subprocess.DEVNULL)
+                return out.returncode == 0 and "self-test OK" in out.stdout
+            except Exception:
+                return False
+        return await asyncio.get_running_loop().run_in_executor(None, run)
+
+    def install_and_restart(self):
+        """Swap the new build in and start it. Returns True if this process should now exit."""
+        if not self.ready:
+            return False
+        try:
+            old = self.exe + ".old"
+            if os.path.exists(old):
+                os.remove(old)
+            os.replace(self.exe, old)        # a running program can be renamed, just not overwritten
+            os.replace(self.ready, self.exe)
+        except OSError as e:
+            log(f"Couldn't install the update ({e}). Try moving Remote Screen to a folder like Documents.")
+            self.ready = None
+            return False
+        log(f"Updated to build {self.ready_build}. Restarting…")
+        self.restart_args = [self.exe] + [a for a in sys.argv[1:] if a != "--updated"] + ["--updated"]
+        return True
+
+    async def loop(self, stop):
+        if not self.enabled:
+            return
+        await asyncio.sleep(20)  # let everything start first
+        while not stop.is_set():
+            await self.check()
+            # install as soon as nobody is connected
+            while self.ready and not stop.is_set():
+                if self.host.pc is None and not self.host.paused:
+                    if self.install_and_restart():
+                        stop.set()
+                        return
+                    break
+                await asyncio.sleep(30)
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=UPDATE_EVERY)
+            except asyncio.TimeoutError:
+                pass
+
+
+def clean_old_build():
+    """After an update, remove the previous copy (it couldn't be deleted while it was running)."""
+    if not FROZEN:
+        return
+    old = os.path.abspath(sys.executable) + ".old"
+    for _ in range(10):
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+            return
+        except OSError:
+            time.sleep(1)
+
+
+
+
+def restart_into(args):
+    """Start the updated build: a new window on Windows; on Mac/Linux replace this process in place."""
+    sys.stdout.flush()
+    if IS_WIN:
+        subprocess.Popen(args, creationflags=0x00000010, close_fds=True)  # CREATE_NEW_CONSOLE
+    else:
+        os.execv(args[0], args)
+
+
 # ---------------------------------------------------------------- tray icon + console controls
 def tray_image(color):
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
@@ -1306,7 +1483,7 @@ def tray_image(color):
 COLORS = {"idle": (139, 143, 153, 255), "connected": (76, 211, 138, 255), "paused": (255, 107, 107, 255)}
 
 
-def start_tray(loop, host, stop):
+def start_tray(loop, host, stop, updater=None):
     """Tray icon with Disconnect / Allow / Quit (Windows). Returns False if unavailable."""
     if not IS_WIN:
         return False  # Mac/Linux: the console controls cover it (pystray needs the main thread on macOS)
@@ -1326,6 +1503,8 @@ def start_tray(loop, host, stop):
         pystray.MenuItem("Allow connections", call(host.allow), enabled=lambda item: host.paused),
         pystray.MenuItem("Install controller driver", lambda icon, item: CONTROLLERS.install_driver(),
                          visible=lambda item: not CONTROLLERS.available),
+        pystray.MenuItem("Check for updates",
+                         lambda icon, item: updater and asyncio.run_coroutine_threadsafe(updater.check(manual=True), loop)),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit Remote Screen", quit_),
     ))
@@ -1354,7 +1533,7 @@ def start_tray(loop, host, stop):
     return True
 
 
-def start_console(loop, host, stop):
+def start_console(loop, host, stop, updater=None):
     def run():
         while True:
             try:
@@ -1366,13 +1545,16 @@ def start_console(loop, host, stop):
                 asyncio.run_coroutine_threadsafe(host.disconnect_everyone(), loop)
             elif cmd in ("a", "allow"):
                 asyncio.run_coroutine_threadsafe(host.allow(), loop)
+            elif cmd in ("u", "update") and updater:
+                asyncio.run_coroutine_threadsafe(updater.check(manual=True), loop)
             elif cmd in ("c", "controller"):
                 CONTROLLERS.install_driver()
             elif cmd in ("q", "quit", "exit"):
                 loop.call_soon_threadsafe(stop.set)
                 return
             elif cmd:
-                print("Commands:  d = disconnect everyone   a = allow again   c = install controller driver   q = quit")
+                print("Commands:  d = disconnect everyone   a = allow again   c = install controller driver   "
+                      "u = check for updates   q = quit")
 
     threading.Thread(target=run, daemon=True, name="console").start()
 
@@ -1380,7 +1562,10 @@ def start_console(loop, host, stop):
 # ---------------------------------------------------------------- main
 async def main():
     global SOUND, CONTROLLERS
-    print(f"{APP_NAME} {VERSION}")
+    print(f"{APP_NAME} {VERSION}" + (f" (build {BUILD})" if BUILD else ""))
+    if "--updated" in sys.argv:
+        print("Updated successfully.")
+    clean_old_build()
     cfg = load_config()
     SOUND = Sound(cfg.get("audio_device"))
     CONTROLLERS = Controllers()
@@ -1404,16 +1589,19 @@ async def main():
         stop = asyncio.Event()
         host = Host(cfg)
         AWAKE.set(viewer_connected=False)
-        tray = start_tray(loop, host, stop)
-        start_console(loop, host, stop)
+        updater = Updater(http, host, cfg)
+        tray = start_tray(loop, host, stop, updater)
+        start_console(loop, host, stop, updater)
         log("Keeping this computer awake while Remote Screen runs.")
         print("    Controls: " + ("tray icon near the clock, or type " if tray else "type ")
-              + "d + Enter = disconnect everyone,  a + Enter = allow again,  q + Enter = quit\n")
+              + "d + Enter = disconnect everyone,  a + Enter = allow again,  u + Enter = check for updates,  q + Enter = quit")
+        print("    Automatic updates: " + ("on" if updater.enabled else "off (running from source)" if not FROZEN else "off") + "\n")
 
         channel = Channel(http, cfg, auth, f"screen:{auth.user_id}", host.on_message)
         host.channel = channel
         auth.on_new_token = channel.send_new_token
-        tasks = [asyncio.create_task(auth.keep_fresh()), asyncio.create_task(channel.run_forever())]
+        tasks = [asyncio.create_task(auth.keep_fresh()), asyncio.create_task(channel.run_forever()),
+                 asyncio.create_task(updater.loop(stop))]
         try:
             await stop.wait()
         finally:
@@ -1423,7 +1611,11 @@ async def main():
             AWAKE.release()
             if getattr(host, "_tray_stop", None):
                 host._tray_stop()
-            log("Stopped.")
+            if updater.restart_args:
+                global RESTART_ARGS
+                RESTART_ARGS = updater.restart_args
+            else:
+                log("Stopped.")
 
 
 def self_test():
@@ -1457,8 +1649,10 @@ def self_test():
             print(f"Controller support: bundled (driver not installed on this machine: {e})", flush=True)
         assert Controllers.installer_path(), "controller driver installer missing from the app"
         print("Controller driver installer: bundled", flush=True)
-    print(f"{APP_NAME} {VERSION} self-test OK (H.264, VP8, Opus, JPEG)", flush=True)
+    print(f"{APP_NAME} {VERSION} build {BUILD} self-test OK (H.264, VP8, Opus, JPEG)", flush=True)
 
+
+RESTART_ARGS = None
 
 if __name__ == "__main__":
     if "--self-test" in sys.argv:
@@ -1469,7 +1663,9 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         AWAKE.release()
         print("\nStopped.")
-    if FROZEN and IS_WIN:
+    if RESTART_ARGS:
+        restart_into(RESTART_ARGS)
+    elif FROZEN and IS_WIN:
         try:
             input("Press Enter to close.")
         except EOFError:

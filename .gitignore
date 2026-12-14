@@ -3,3 +3,4 @@ computer/config.json
 .vercel
 __pycache__/
 .DS_Store
+computer/build_info.py
